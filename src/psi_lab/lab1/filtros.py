@@ -55,7 +55,7 @@ def fir_pasaaltos(fc, fs, n_coef, ventana="hamming"):  # Define filtro FIR pasaa
     h_lp = fc_norm * np.sinc(fc_norm * n) * w  # Respuesta pasabajos enventanada base
 
     impulso = np.zeros(n_coef, dtype=float)  # Crea un impulso unitario desplazado al centro
-    centro = int(round(alpha))  # Índice entero más cercano al centro
+    centro = round(alpha)  # Índice entero más cercano al centro
     impulso[centro] = 1.0  # Coloca el valor 1 en el centro del impulso
 
     h_hp = impulso - h_lp  # Inversión espectral: pasaaltos = todo-paso (impulso) menos pasabajos
@@ -98,7 +98,7 @@ def fir_rechazabanda(f1, f2, fs, n_coef, ventana="hamming"):  # Define filtro FI
     c1 = 2.0 * f1 / fs  # Frecuencia inferior normalizada
     c2 = 2.0 * f2 / fs  # Frecuencia superior normalizada
     impulso = np.zeros(n_coef, dtype=float)  # Impulso unitario centrado
-    impulso[int(round(alpha))] = 1.0  # Coloca 1 en el centro
+    impulso[round(alpha)] = 1.0  # Coloca 1 en el centro
 
     pasabanda_ideal = (c2 * np.sinc(c2 * n) - c1 * np.sinc(c1 * n)) * w  # Componente de banda a rechazar
     h_bs = impulso - pasabanda_ideal  # Rechazabanda = todo-paso menos pasabanda
