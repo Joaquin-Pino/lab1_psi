@@ -6,6 +6,7 @@ from psi_lab.lab1 import dft # Exportar funciones de la parte comun 2 para hacer
 import matplotlib.pyplot as plt
 import numpy as np
 from numpy.typing import NDArray
+from pathlib import Path
 
 #============FUNCIONES DE LA PARTE COMÚN 1: muestreo y aliasing====================
 
@@ -34,6 +35,7 @@ def frecuencia_alias(
 
 
 #===========FUNCIONES AUXILIARES PARA LA TAREA 1================
+
 def comparar_frecuencias_alias(
     frecuencias: list[float],
     fs: float,
@@ -68,9 +70,10 @@ def graficar_alias_mismas_muestras(
     f2: float = 13.0,
     fs: float = 10.0,
     duracion: float = 1.0,
-) -> None:
+    nombre_archivo: str = "alias_mismas_muestras.png",
+    carpeta_salida: str = "out",
+) -> Path:
     """Grafica dos señales continuas de distintas frecuencias con idénticas muestras."""
-
     t_muestras, x1_muestras = muestrear(
         lambda t: np.cos(2.0 * np.pi * f1 * t),
         fs=fs,
@@ -123,7 +126,17 @@ def graficar_alias_mismas_muestras(
     plt.grid(True, alpha=0.3)
     plt.legend()
     plt.tight_layout()
-    plt.show()
+
+    dir_out = Path(carpeta_salida)
+    dir_out.mkdir(parents=True, exist_ok=True)
+    ruta_imagen = dir_out / nombre_archivo
+    plt.savefig(ruta_imagen, dpi=150)
+
+    if "agg" not in plt.get_backend().lower():
+        plt.show()
+    plt.close()
+
+    return ruta_imagen
 
 
 def prueba_aleatoria_alias(
@@ -140,20 +153,37 @@ def prueba_aleatoria_alias(
         fs = float(rng.uniform(20.0, 200.0))
         # Evita caer exactamente en el borde exacto de un bin donde haya empate numérico
         f = float(rng.uniform(1.0, 3.0 * fs))
+
+        nyquist_teorico = fs / 2.0
+        f_pred = float(frecuencia_alias(f, fs))
+        resolucion_bin = fs / nfft
+        tolerancia = max(1.5 * resolucion_bin, 2.0 / duracion)
+
+        print(
+            f"[Prueba {i + 1}/{n_pruebas}] "
+            f"f = {f:.4f} Hz | fs = {fs:.4f} Hz | "
+            f"Nyquist teórico = {nyquist_teorico:.4f} Hz | "
+            f"f_alias teórico = {f_pred:.4f} Hz | "
+            f"rango válido = [{max(0.0, f_pred - tolerancia):.4f}, "
+            f"{min(nyquist_teorico, f_pred + tolerancia):.4f}] Hz "
+            f"(tol = ±{tolerancia:.4f} Hz)"
+        )
+
         _, x = muestrear(
             lambda t, freq=f: np.cos(2.0 * np.pi * freq * t),
             fs=fs,
             duracion=duracion,
         )
         freqs, amp = dft.espectro(x, fs=fs, ventana="hann", nfft=nfft)
-        f_pred = float(frecuencia_alias(f, fs))
         f_pico = float(freqs[np.argmax(amp)])
-        resolucion_bin = fs / nfft
-        tolerancia = max(1.5 * resolucion_bin, 2.0 / duracion)
         error = abs(f_pico - f_pred)
 
+        print(
+            f"   -> Medido: f_pico = {f_pico:.4f} Hz | error = {error:.4f} Hz"
+        )
+
         assert error <= tolerancia, (
-            f"Fallo en prueba {i}: f={f:.2f}, fs={fs:.2f}, "
+            f"Fallo en prueba {i + 1}: f={f:.2f}, fs={fs:.2f}, "
             f"f_pred={f_pred:.2f}, f_pico={f_pico:.2f}, err={error:.2f}"
         )
 
