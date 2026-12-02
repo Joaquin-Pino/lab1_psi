@@ -17,6 +17,7 @@ from pathlib import Path
 
 import numpy as np
 from numpy.typing import NDArray
+from pydub import AudioSegment
 
 SEMILLA_POR_DEFECTO = 13318
 
@@ -33,7 +34,6 @@ def leer_audio(ruta: str | os.PathLike[str]) -> tuple[NDArray[np.float64], int]:
     Retorna (x, fs): x con forma (n_muestras, n_canales), fs en Hz.
     Los formatos distintos de wav requieren ffmpeg en el sistema.
     """
-    from pydub import AudioSegment
 
     seg = AudioSegment.from_file(str(ruta))
     datos = np.array(seg.get_array_of_samples(), dtype=np.float64)
@@ -75,7 +75,7 @@ def cancion_sintetica(
     f_max: float = 3000.0,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """
-    "Canción" sintética: secuencia de tonos puros de ``dur_nota`` s con frecuencias
+    "Canción" sintética: secuencia de tonos puros de ``dur_nota`` s con import pydubfrecuencias
     aleatorias (semilla fija) en [f_min, f_max] Hz. Retorna (t, x) con x en [-1, 1].
     """
     rng = np.random.default_rng(semilla)
