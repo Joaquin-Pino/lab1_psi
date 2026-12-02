@@ -18,7 +18,9 @@ from pathlib import Path
 import numpy as np
 from numpy.typing import NDArray
 
-SEMILLA_POR_DEFECTO = 13318
+from pydub import AudioSegment
+
+SEMILLA_POR_DEFECTO = 13318import pydub
 
 
 def directorio_datos() -> Path:
