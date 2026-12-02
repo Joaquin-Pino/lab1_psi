@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-import dft  # Exportar funciones de la parte comun 2 para hacer la comparación con espectros
+from psi_lab.lab1 import dft # Exportar funciones de la parte comun 2 para hacer la comparación con espectros
 import matplotlib.pyplot as plt
 import numpy as np
 from numpy.typing import NDArray
@@ -34,7 +34,7 @@ def frecuencia_alias(
 
 
 #===========FUNCIONES AUXILIARES PARA LA TAREA 1================
-def _comparar_frecuencias_alias(
+def comparar_frecuencias_alias(
     frecuencias: list[float],
     fs: float,
     duracion: float = 2.0,
@@ -63,7 +63,7 @@ def _comparar_frecuencias_alias(
         )
 
 
-def _graficar_alias_mismas_muestras(
+def graficar_alias_mismas_muestras(
     f1: float = 3.0,
     f2: float = 13.0,
     fs: float = 10.0,
@@ -126,7 +126,7 @@ def _graficar_alias_mismas_muestras(
     plt.show()
 
 
-def _prueba_aleatoria_alias(
+def prueba_aleatoria_alias(
     n_pruebas: int = 20,
     duracion: float = 4.0,
     nfft: int = 8192,
@@ -161,17 +161,15 @@ def _prueba_aleatoria_alias(
 
 
 def main() -> None:
-    """Ejecuta las tareas 2, 3 y 4 del laboratorio de muestreo y aliasing."""
-    _comparar_frecuencias_alias(
+    """Ejecuta las tareas 1.2 y 1.3 del laboratorio de muestreo y aliasing."""
+    comparar_frecuencias_alias(
         frecuencias=[3.0, 7.0, 13.0, 23.0],
         fs=10.0,
         duracion=2.0,
         nfft=4096,
     )
-    _graficar_alias_mismas_muestras(f1=3.0, f2=13.0, fs=10.0, duracion=1.0)
-    
-    #_prueba_aleatoria_alias(n_pruebas=10, duracion=1.5, nfft=1024, semilla=42)
-
+    graficar_alias_mismas_muestras(f1=3.0, f2=13.0, fs=10.0, duracion=1.0)
+    prueba_aleatoria_alias(n_pruebas=10, duracion=1.5, nfft=1024, semilla=42)
 
 if __name__ == "__main__":
     main()
