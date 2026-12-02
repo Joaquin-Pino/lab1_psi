@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 
-from psi_lab.lab1 import dft # Exportar funciones de la parte comun 2 para hacer la comparación con espectros
 import matplotlib.pyplot as plt
 import numpy as np
 from numpy.typing import NDArray
-from pathlib import Path
+
+from psi_lab.lab1 import dft
 
 #============FUNCIONES DE LA PARTE COMÚN 1: muestreo y aliasing====================
 
