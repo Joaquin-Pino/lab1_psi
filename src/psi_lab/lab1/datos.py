@@ -17,7 +17,6 @@ from pathlib import Path
 
 import numpy as np
 from numpy.typing import NDArray
-
 from pydub import AudioSegment
 
 SEMILLA_POR_DEFECTO = 13318
