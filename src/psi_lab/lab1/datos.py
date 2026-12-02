@@ -33,7 +33,6 @@ def leer_audio(ruta: str | os.PathLike[str]) -> tuple[NDArray[np.float64], int]:
     Retorna (x, fs): x con forma (n_muestras, n_canales), fs en Hz.
     Los formatos distintos de wav requieren ffmpeg en el sistema.
     """
-    from pydub import AudioSegment
 
     seg = AudioSegment.from_file(str(ruta))
     datos = np.array(seg.get_array_of_samples(), dtype=np.float64)
