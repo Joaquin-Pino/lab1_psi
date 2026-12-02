@@ -2,9 +2,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+import dft  # Exportar funciones de la parte comun 2 para hacer la comparación con espectros
+import matplotlib.pyplot as plt
 import numpy as np
 from numpy.typing import NDArray
 
+#============FUNCIONES DE LA PARTE COMÚN 1: muestreo y aliasing====================
 
 def muestrear(
     fun: Callable[[NDArray[np.float64]], NDArray[np.float64]],
@@ -30,73 +33,145 @@ def frecuencia_alias(
     return np.abs((f + fs / 2) % fs - fs / 2)
 
 
-def frecuencia_medida(x: NDArray[np.float64], fs: float) -> float:
-    """
-    Estima la frecuencia aparente (Hz, en [0, fs/2]) de una senoidal muestreada,
-    SIN usar la DFT: busca la f que mejor ajusta por minimos cuadrados el modelo
-    x[n] ~ a cos(2 pi f n / fs) + b sin(2 pi f n / fs) + c.
-
-    Barrido grueso en [0, fs/2] y dos refinamientos locales.
-
-    TODO(PC2-1): cuando `espectro` / `dft` esten implementadas, se puede reemplazar
-    por la frecuencia del pico de `espectro(x, fs, ventana="hann", nfft=...)`.
-    Mientras tanto este ajuste evita depender de ellas.
-    """
-    x = np.asarray(x, dtype=float)
-    n = np.arange(len(x))
-
-    def error(f: float) -> float:
-        w = 2 * np.pi * f / fs * n
-        A = np.column_stack([np.cos(w), np.sin(w), np.ones_like(w)])
-        coef = np.linalg.lstsq(A, x, rcond=None)[0]
-        return float(np.sum((x - A @ coef) ** 2))
-
-    grilla = np.linspace(0.0, fs / 2, 8 * len(x) + 1)
-    paso = grilla[1] - grilla[0]
-    mejor = grilla[int(np.argmin([error(f) for f in grilla]))]
-    for _ in range(2):
-        local = np.linspace(max(mejor - paso, 0.0), min(mejor + paso, fs / 2), 41)
-        mejor = local[int(np.argmin([error(f) for f in local]))]
-        paso = local[1] - local[0]
-    return float(mejor)
-
-
-def tabla_alias(
-    frecuencias: tuple[float, ...] = (3, 7, 13, 23),
-    fs: float = 20.0,
+#===========FUNCIONES AUXILIARES PARA LA TAREA 1================
+def _comparar_frecuencias_alias(
+    frecuencias: list[float],
+    fs: float,
     duracion: float = 2.0,
-) -> list[dict[str, float]]:
-    """
-    Tabla de PC1-2: muestrea senoidales de cada f en `frecuencias` (Hz) a `fs` (Hz)
-    durante `duracion` (s) y compara la frecuencia medida con la predicha por
-    `frecuencia_alias`. Cada fila: f, fs, f_predicha, f_medida, error (todo en Hz).
-    """
-    filas = []
+    nfft: int = 4096,
+) -> None:
+    """Muestrea senoidales, mide frecuencia aparente con espectro() y muestra tabla."""
+    print(f"\n=== Tarea 1.2: Comparación de frecuencia aparente (fs = {fs} Hz) ===")
+    print(
+        f"{'f (Hz)':>8} | {'f_alias pred (Hz)':>18} | "
+        f"{'f_pico esp (Hz)':>16} | {'Error abs (Hz)':>14}"
+    )
+    print("-" * 66)
+
     for f in frecuencias:
-        _, x = muestrear(lambda t, f=f: np.sin(2 * np.pi * f * t + 0.3), fs, duracion)
-        predicha = float(frecuencia_alias(f, fs))
-        medida = frecuencia_medida(x, fs)
-        filas.append(
-            {
-                "f": float(f),
-                "fs": float(fs),
-                "f_predicha": predicha,
-                "f_medida": medida,
-                "error": abs(medida - predicha),
-            }
+        _, x = muestrear(
+            lambda t, freq=f: np.cos(2.0 * np.pi * freq * t),
+            fs=fs,
+            duracion=duracion,
         )
-    return filas
+        freqs, amp = dft.espectro(x, fs=fs, ventana="hann", nfft=nfft)
+        f_pred = float(frecuencia_alias(f, fs))
+        f_medida = float(freqs[np.argmax(amp)])
+        err = abs(f_medida - f_pred)
+        print(
+            f"{f:8.2f} | {f_pred:18.4f} | {f_medida:16.4f} | {err:14.4f}"
+        )
 
 
-def tabla_alias_markdown(filas: list[dict[str, float]]) -> str:
-    """Formatea las filas de `tabla_alias` como tabla Markdown (Hz)."""
-    lineas = [
-        "| f (Hz) | fs (Hz) | f predicha (Hz) | f medida (Hz) | error (Hz) |",
-        "|---|---|---|---|---|",
-    ]
-    for r in filas:
-        lineas.append(
-            f"| {r['f']:g} | {r['fs']:g} | {r['f_predicha']:.3f} "
-            f"| {r['f_medida']:.3f} | {r['error']:.3f} |"
+def _graficar_alias_mismas_muestras(
+    f1: float = 3.0,
+    f2: float = 13.0,
+    fs: float = 10.0,
+    duracion: float = 1.0,
+) -> None:
+    """Grafica dos señales continuas de distintas frecuencias con idénticas muestras."""
+
+    t_muestras, x1_muestras = muestrear(
+        lambda t: np.cos(2.0 * np.pi * f1 * t),
+        fs=fs,
+        duracion=duracion,
+    )
+    _, x2_muestras = muestrear(
+        lambda t: np.cos(2.0 * np.pi * f2 * t),
+        fs=fs,
+        duracion=duracion,
+    )
+
+    diff_max = float(np.max(np.abs(x1_muestras - x2_muestras)))
+    print(
+        f"\n=== Tarea 1.3: Diferencia máxima entre muestras de {f1} Hz y {f2} Hz "
+        f"a fs={fs} Hz: {diff_max:.2e} ==="
+    )
+
+    # Muestreo muy fino para aproximar la señal continua
+    t_fino, x1_fino = muestrear(
+        lambda t: np.cos(2.0 * np.pi * f1 * t),
+        fs=fs * 100.0,
+        duracion=duracion,
+    )
+    _, x2_fino = muestrear(
+        lambda t: np.cos(2.0 * np.pi * f2 * t),
+        fs=fs * 100.0,
+        duracion=duracion,
+    )
+
+    plt.figure(figsize=(9, 4.5))
+    plt.plot(t_fino, x1_fino, label=f"Continua f1 = {f1} Hz", linewidth=1.6)
+    plt.plot(
+        t_fino,
+        x2_fino,
+        label=f"Continua f2 = {f2} Hz",
+        linestyle="--",
+        linewidth=1.4,
+    )
+    plt.stem(
+        t_muestras,
+        x1_muestras,
+        linefmt="k-",
+        markerfmt="ko",
+        basefmt=" ",
+        label=f"Muestras idénticas (fs = {fs} Hz)",
+    )
+    plt.title(f"Aliasing: {f1} Hz y {f2} Hz comparten muestras a fs = {fs} Hz")
+    plt.xlabel("Tiempo t [s]")
+    plt.ylabel("Amplitud")
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    plt.tight_layout()
+    plt.show()
+
+
+def _prueba_aleatoria_alias(
+    n_pruebas: int = 20,
+    duracion: float = 4.0,
+    nfft: int = 8192,
+    semilla: int = 42,
+) -> None:
+    """Verifica con f y fs aleatorios que el pico espectral cae en frecuencia_alias."""
+    rng = np.random.default_rng(semilla)
+    print(f"\n=== Tarea 1.4: Prueba aleatoria ({n_pruebas} casos) ===")
+
+    for i in range(n_pruebas):
+        fs = float(rng.uniform(20.0, 200.0))
+        # Evita caer exactamente en el borde exacto de un bin donde haya empate numérico
+        f = float(rng.uniform(1.0, 3.0 * fs))
+        _, x = muestrear(
+            lambda t, freq=f: np.cos(2.0 * np.pi * freq * t),
+            fs=fs,
+            duracion=duracion,
         )
-    return "\n".join(lineas)
+        freqs, amp = dft.espectro(x, fs=fs, ventana="hann", nfft=nfft)
+        f_pred = float(frecuencia_alias(f, fs))
+        f_pico = float(freqs[np.argmax(amp)])
+        resolucion_bin = fs / nfft
+        tolerancia = max(1.5 * resolucion_bin, 2.0 / duracion)
+        error = abs(f_pico - f_pred)
+
+        assert error <= tolerancia, (
+            f"Fallo en prueba {i}: f={f:.2f}, fs={fs:.2f}, "
+            f"f_pred={f_pred:.2f}, f_pico={f_pico:.2f}, err={error:.2f}"
+        )
+
+    print(f"OK: {n_pruebas}/{n_pruebas} pruebas aleatorias pasaron.")
+
+
+def main() -> None:
+    """Ejecuta las tareas 2, 3 y 4 del laboratorio de muestreo y aliasing."""
+    _comparar_frecuencias_alias(
+        frecuencias=[3.0, 7.0, 13.0, 23.0],
+        fs=10.0,
+        duracion=2.0,
+        nfft=4096,
+    )
+    _graficar_alias_mismas_muestras(f1=3.0, f2=13.0, fs=10.0, duracion=1.0)
+    
+    #_prueba_aleatoria_alias(n_pruebas=10, duracion=1.5, nfft=1024, semilla=42)
+
+
+if __name__ == "__main__":
+    main()

@@ -10,7 +10,7 @@ Escribo el contenido del informe en un md por ahora para comodidad de trabajo mi
 El aliasing (o solapamiento) ocurre porque las funciones trigonométricas son periódicas. Se repiten infinitamente cada $2\pi$ radianes. Con esto en cuenta se realiza el siguiente paso a paso para deducir la formula utilizada:
 
 1. Establecer la señal senoidal continua con una frecuencia $f$:
-$$x(t) = \cos(2\pi f y)$$
+$$x(t) = \cos(2\pi f t)$$
 
 2. Muestrearla en una frecuencia $f_s$ y remplazar el tiempo por saldos discretos $t=n/f_s$ (donde $n = 0, 1, 2,...$):
 $$x[n] = \cos\left(2\pi f \frac{n}{f_s}\right)$$
