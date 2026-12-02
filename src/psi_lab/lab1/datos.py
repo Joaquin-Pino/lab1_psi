@@ -20,7 +20,7 @@ from numpy.typing import NDArray
 
 from pydub import AudioSegment
 
-SEMILLA_POR_DEFECTO = 13318import pydub
+SEMILLA_POR_DEFECTO = 13318
 
 
 def directorio_datos() -> Path:
@@ -76,7 +76,7 @@ def cancion_sintetica(
     f_max: float = 3000.0,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """
-    "Canción" sintética: secuencia de tonos puros de ``dur_nota`` s con frecuencias
+    "Canción" sintética: secuencia de tonos puros de ``dur_nota`` s con import pydubfrecuencias
     aleatorias (semilla fija) en [f_min, f_max] Hz. Retorna (t, x) con x en [-1, 1].
     """
     rng = np.random.default_rng(semilla)
