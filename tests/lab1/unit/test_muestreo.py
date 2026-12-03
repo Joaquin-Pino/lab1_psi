@@ -122,16 +122,20 @@ def test_comparar_frecuencias_alias_salida_y_valores(capsys):
 # ==============================================================================
 
 
-def test_graficar_alias_mismas_muestras_coincidencia_teorica(monkeypatch, capsys):
+def test_graficar_alias_mismas_muestras_coincidencia_teorica(tmp_path, capsys):
     """Comprueba que f1=3 Hz y f2=13 Hz producen muestras idénticas a fs=10 Hz."""
-    llamadas_show = []
-    monkeypatch.setattr(plt, "show", lambda: llamadas_show.append(True))
-
-    muestreo.graficar_alias_mismas_muestras(f1=3.0, f2=13.0, fs=10.0, duracion=1.0)
+    ruta_img = muestreo.graficar_alias_mismas_muestras(
+        f1=3.0,
+        f2=13.0,
+        fs=10.0,
+        duracion=1.0,
+        carpeta_salida=str(tmp_path / "out"),
+    )
 
     salida = capsys.readouterr().out
     assert "Tarea 1.3" in salida
-    assert len(llamadas_show) == 1
+    assert ruta_img.exists()
+    assert ruta_img.stat().st_size > 0
 
     # Extrae la diferencia máxima impresa y verifica que sea cero numérico (< 1e-12)
     diff_str = salida.split(":")[-1].replace("===", "").strip()
