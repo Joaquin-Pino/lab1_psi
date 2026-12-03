@@ -34,6 +34,7 @@ coverage.xml
 .ipynb_checkpoints/
 
 # --- Datos (el enunciado exige NO versionarlos) ---
+out/
 data/
 datos/
 datasets/
