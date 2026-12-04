@@ -366,3 +366,106 @@ def test_base_de_canciones_sin_datos_usa_sinteticas(tmp_path, monkeypatch):
     base = caso_audio.base_de_canciones(n_sinteticas=2)
     assert base["canciones"] == ["sintetica_00", "sintetica_01"]
     assert not (tmp_path / "cache").exists()
+
+
+# ---------------------------- B6: búsqueda ----------------------------
+
+
+@pytest.fixture(scope="module")
+def base_chica():
+    return caso_audio.base_sintetica(n_canciones=5, duracion=12.0)
+
+
+def test_coincidencias_calcula_desfases_por_cancion():
+    indice = {11: [(0, 50), (1, 7)], 22: [(0, 53)], 33: [(2, 9)]}
+    huellas = [(11, 10), (22, 13), (44, 0)]  # el hash 44 no está en el índice
+    res = caso_audio.coincidencias(huellas, indice)
+    assert set(res) == {0, 1}
+    np.testing.assert_array_equal(res[0], [40, 40])  # 50 - 10 y 53 - 13: mismo desfase
+    np.testing.assert_array_equal(res[1], [-3])
+    assert caso_audio.coincidencias([], indice) == {}
+
+
+def test_histograma_desfases_con_y_sin_tolerancia():
+    valores, cuentas = caso_audio.histograma_desfases(np.array([5, 7, 7, 8]), tolerancia=0)
+    np.testing.assert_array_equal(valores, [5, 6, 7, 8])
+    np.testing.assert_array_equal(cuentas, [1, 0, 2, 1])
+    _, cuentas = caso_audio.histograma_desfases(np.array([5, 7, 7, 8]), tolerancia=1)
+    np.testing.assert_array_equal(cuentas, [1, 3, 3, 3])  # cada barra suma sus vecinas
+    valores, cuentas = caso_audio.histograma_desfases(np.array([], dtype=np.int64))
+    assert valores.size == 0 and cuentas.size == 0
+
+
+def test_identificar_encuentra_cancion_y_segundo_de_inicio(base_chica):
+    fs = caso_audio.FS_OBJETIVO
+    cancion = caso_audio.cargar_cancion(base_chica, 3)
+    inicio = int(4.3 * fs)
+    fragmento = caso_audio.agregar_ruido(cancion[inicio : inicio + 3 * fs], 0.0, semilla=1)
+    r = caso_audio.identificar(fragmento, fs, base_chica)
+    assert r["encontrado"] and r["id"] == 3 and r["nombre"] == "sintetica_03"
+    assert r["inicio_s"] == pytest.approx(4.3, abs=0.05)
+    assert r["pico"] >= caso_audio.PICO_MIN and r["confianza"] >= caso_audio.RAZON_MIN
+    assert r["tiempo_s"] > 0
+
+
+def test_identificar_acepta_estereo_a_44100(base_chica):
+    fs = 44100
+    x = caso_audio.senal_prueba_constelacion(12.0, fs=fs, semilla=2)[5 * fs : 8 * fs]
+    r = caso_audio.identificar(np.column_stack([x, x]), fs, base_chica)
+    assert r["id"] == 2 and r["inicio_s"] == pytest.approx(5.0, abs=0.05)
+
+
+def test_identificar_responde_no_encontrado(base_chica):
+    fs = caso_audio.FS_OBJETIVO
+    otra = caso_audio.senal_prueba_constelacion(3.0, semilla=99)  # no está en la base
+    for x in (otra, np.random.default_rng(0).standard_normal(3 * fs), np.zeros(3 * fs)):
+        r = caso_audio.identificar(x, fs, base_chica)
+        assert r["id"] is None and r["nombre"] is None and not r["encontrado"]
+
+
+def test_cargar_cancion(base_chica):
+    np.testing.assert_array_equal(
+        caso_audio.cargar_cancion(base_chica, 1), caso_audio.senal_prueba_constelacion(12.0, semilla=1)
+    )
+    with pytest.raises(ValueError):
+        caso_audio.cargar_cancion({"indice": {}}, 0)
+
+
+# ---------------------------- B7: evaluación ----------------------------
+
+
+def test_planificar_fragmentos_reproducible_y_dentro_de_la_cancion():
+    durs = [10.0, 3.0, 12.0]
+    plan = caso_audio.planificar_fragmentos(durs, (2.0, 5.0), 20, semilla=4)
+    assert plan == caso_audio.planificar_fragmentos(durs, (2.0, 5.0), 20, semilla=4)
+    assert len(plan) == 40
+    fs = caso_audio.FS_OBJETIVO
+    for d, id_c, inicio in plan:
+        assert inicio >= 0 and inicio + round(d * fs) <= round(durs[id_c] * fs)
+        assert not (d == 5.0 and id_c == 1)  # la canción de 3 s no alcanza para 5 s
+    with pytest.raises(ValueError):
+        caso_audio.planificar_fragmentos(durs, (20.0,), 1)
+
+
+def test_evaluar_y_resumen(base_chica):
+    res = caso_audio.evaluar(base_chica, duraciones=(2.0, 5.0), snrs_db=(10.0, -5.0), n_por_celda=4, semilla=1)
+    assert len(res) == 2 * 4 * 2
+    celdas = caso_audio.resumen_evaluacion(res)
+    assert [(c["duracion_s"], c["snr_db"]) for c in celdas] == [(2.0, 10.0), (2.0, -5.0), (5.0, 10.0), (5.0, -5.0)]
+    for c in celdas:
+        assert c["n"] == 4 and 0 <= c["exactitud"] <= 1 and c["tiempo_ms"] > 0
+    assert celdas[2]["exactitud"] == 1.0 and celdas[2]["error_max_s"] < 0.1  # 5 s, 10 dB: fácil
+
+
+def test_resumen_evaluacion_a_mano():
+    base = {"duracion_s": 2.0, "snr_db": 0.0, "id_real": 1, "tiempo_s": 0.01}
+    res = [
+        {**base, "id": 1, "acierto": True, "error_inicio_s": 0.01},
+        {**base, "id": 1, "acierto": True, "error_inicio_s": 0.03},
+        {**base, "id": 2, "acierto": False, "error_inicio_s": float("nan")},
+        {**base, "id": None, "acierto": False, "error_inicio_s": float("nan")},
+    ]
+    (c,) = caso_audio.resumen_evaluacion(res)
+    assert c["n"] == 4 and c["exactitud"] == 0.5 and c["no_encontrado"] == 0.25
+    assert c["error_media_s"] == pytest.approx(0.02) and c["error_max_s"] == pytest.approx(0.03)
+    assert c["tiempo_ms"] == pytest.approx(10.0)
