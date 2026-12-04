@@ -9,3 +9,5 @@ services:
     command: python -m psi_lab.lab1.caso_audio
     volumes:
       - ./informe:/app/informe
+      # Canciones (data/musica) y caché del índice (data/cache): quedan en el disco, nunca en git ni en la imagen
+      - ./data:/app/data

@@ -1,5 +1,7 @@
 import numpy as np
 
+from psi_lab.lab1.convolucion import convolucion_fft
+
 
 def _obtener_ventana(ventana, n_coef):  # Helper interno para construir el vector de ventana de longitud n_coef
     if n_coef <= 0:  # Verifica que la cantidad de coeficientes sea positiva
@@ -120,3 +122,15 @@ def respuesta_frecuencia(h, fs, n=4096):  # Calcula la respuesta en frecuencia c
     H = np.fft.rfft(h, n=n)  # Evalúa la DTFT muestreada en n puntos (rango unilateral 0..fs/2)
     freqs = np.fft.rfftfreq(n, d=1.0 / fs)  # Genera el vector de frecuencias en Hz correspondiente a H
     return freqs, H  # Devuelve la tupla (freqs, H) con H complejo
+
+
+def filtrar(x, h):  # Aplica el filtro h a la señal x sin correrla en el tiempo
+    """Aplica h a x (largo igual a x), compensando el retardo (n_coef - 1) / 2."""
+    x = np.asarray(x, dtype=float)  # Convierte la señal x en arreglo NumPy de tipo float
+    h = np.asarray(h, dtype=float)  # Convierte los coeficientes h en arreglo NumPy de tipo float
+    if x.shape[0] == 0 or h.shape[0] == 0:  # Si alguna de las dos está vacía, no hay nada que filtrar y devuelve un vector vacío
+        return np.array([], dtype=float)
+
+    retardo = (h.shape[0] - 1) // 2  # Retardo del filtro simétrico: la mitad de su largo
+    y = convolucion_fft(x, h)  # Filtrar = convolucionar (versión FFT: rápida con señales largas)
+    return y[retardo : retardo + x.shape[0]]  # Quita el retardo y deja la salida del mismo largo que x
