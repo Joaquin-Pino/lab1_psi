@@ -13,7 +13,9 @@ from numpy.typing import NDArray
 from scipy.ndimage import maximum_filter
 from scipy.signal import resample_poly
 
+from psi_lab.lab1.convolucion import convolucion_fft
 from psi_lab.lab1.datos import (
+    SEMILLA_POR_DEFECTO,
     cancion_sintetica,
     directorio_datos,
     leer_audio,
@@ -436,6 +438,7 @@ def indexar_canciones(  # Indexa archivos de audio, usando el caché si ya se hi
         base["tiempo_carga_s"] = time.perf_counter() - inicio  # Tiempo de carga del caché
         base["desde_cache"] = True  # Marca que vino del caché
         base["bytes_cache"] = archivo.stat().st_size  # Tamaño del archivo [bytes]
+        base["rutas"] = rutas  # Rutas de cada canción (para volver a leerlas en la evaluación)
         return base  # Devuelve la base sin recalcular nada
 
     def leer_todas():  # Va entregando las canciones de a una (no carga todas a la vez en memoria)
@@ -449,6 +452,7 @@ def indexar_canciones(  # Indexa archivos de audio, usando el caché si ya se hi
         pickle.dump(base, f, protocol=pickle.HIGHEST_PROTOCOL)  # Guarda la base completa
     base["desde_cache"] = False  # Marca que se calculó ahora
     base["bytes_cache"] = archivo.stat().st_size  # Tamaño del archivo [bytes]
+    base["rutas"] = rutas  # Rutas de cada canción (para volver a leerlas en la evaluación)
     return base  # Devuelve la base
 
 
@@ -499,13 +503,220 @@ def base_de_canciones(  # La base del caso: canciones reales si existen, o sint�
     except FileNotFoundError:  # Si no existe la carpeta, usa canciones sintéticas para que todo corra igual
         print(f"\n[Aviso] No existe {directorio_datos() / 'musica'}: se usa una base sintética de "
               f"{n_sinteticas} canciones (dejar ahí las canciones reales para el informe).")
-        senales = ((f"sintetica_{i:02d}", senal_prueba_constelacion(30.0, semilla=i), FS_OBJETIVO)
-                   for i in range(n_sinteticas))  # Canciones sintéticas distintas (una semilla cada una)
-        return indexar_senales(senales)  # Indexa las sintéticas (sin caché: son rápidas de generar)
+        return base_sintetica(n_sinteticas)  # Indexa las sintéticas (sin caché: son rápidas de generar)
     if len(rutas) > N_MAX_CANCIONES:  # Si hay más de 100, elige 100 de forma reproducible
         rutas = seleccionar_canciones(rutas, N_MAX_CANCIONES)  # Siempre las mismas 100
     return indexar_canciones(rutas)  # Indexa (o carga del caché)
 
+
+# ============CASO B6: búsqueda (histograma de desfases)============
+
+TOLERANCIA_DESFASE = 1  # Cada barra del histograma suma también sus vecinas (±1 tramo): el ruido corre los picos
+PICO_MIN = 5  # Una canción se acepta solo si tiene al menos 5 coincidencias con el mismo desfase
+RAZON_MIN = 3.0  # Y además su pico debe ser al menos 3 veces el de la segunda mejor canción
+
+
+def coincidencias(  # Busca los hashes del fragmento en el índice y anota el desfase de cada coincidencia
+    huellas_fragmento: list[tuple[int, int]],  # (hash, t_fragmento) del fragmento, como los entrega huella
+    indice: Indice,  # Diccionario hash -> [(id_canción, t_canción), ...]
+) -> dict[int, NDArray[np.int64]]:  # Devuelve, por canción, los desfases t_canción - t_fragmento [tramos]
+    """Para cada canción con al menos una coincidencia: arreglo de desfases t_canción - t_fragmento [tramos]."""
+    por_cancion: dict[int, list[int]] = {}  # id_canción -> lista de desfases
+    for h, t_fragmento in huellas_fragmento:  # Repite para cada hash del fragmento
+        for id_cancion, t_cancion in indice.get(h, ()):  # Recorre las canciones donde aparece ese hash (si no está, ninguna)
+            por_cancion.setdefault(id_cancion, []).append(t_cancion - t_fragmento)  # Anota el desfase
+    return {id_c: np.asarray(d, dtype=np.int64) for id_c, d in por_cancion.items()}  # Pasa las listas a arreglos
+
+
+def histograma_desfases(  # Cuenta cuántas coincidencias hay en cada desfase
+    desfases: NDArray[np.int64],  # Desfases de UNA canción [tramos]
+    tolerancia: int = TOLERANCIA_DESFASE,  # Cuántos tramos vecinos se suman a cada barra
+) -> tuple[NDArray[np.int64], NDArray[np.int64]]:  # Devuelve (desfase de cada barra, altura de cada barra)
+    """
+    Histograma con barras de 1 tramo, desde el menor hasta el mayor desfase.
+    Con tolerancia > 0 cada barra suma también sus vecinas a ±tolerancia: es una convolución con un
+    pulso de 2·tolerancia + 1 unos (se usa ``convolucion_fft`` de la parte común).
+    """
+    desfases = np.asarray(desfases, dtype=np.int64)  # Asegura un arreglo de enteros
+    if desfases.size == 0:  # Si no hay coincidencias, devuelve un histograma vacío
+        return np.array([], dtype=np.int64), np.array([], dtype=np.int64)
+    minimo = int(desfases.min())  # Desfase más chico: será la primera barra
+    cuentas = np.bincount(desfases - minimo)  # Cuántas veces aparece cada desfase
+    if tolerancia > 0:  # Si hay tolerancia, suma a cada barra sus vecinas
+        pulso = np.ones(2 * tolerancia + 1)  # Pulso de unos: suma 2·tolerancia + 1 barras seguidas
+        suavizado = convolucion_fft(cuentas, pulso)  # Convolución lineal completa (largo N + 2·tolerancia)
+        cuentas = np.rint(suavizado[tolerancia : tolerancia + cuentas.size]).astype(np.int64)  # Centra y vuelve a enteros
+    return np.arange(cuentas.size, dtype=np.int64) + minimo, cuentas  # Desfase de cada barra y su altura
+
+
+def identificar(  # Reconoce un fragmento: qué canción es y en qué segundo empieza
+    x: NDArray[np.float64],  # Fragmento grabado (mono o estéreo, a cualquier tasa de muestreo)
+    fs: int,  # Tasa de muestreo del fragmento [Hz]
+    base: dict,  # Base indexada (B5)
+    pico_min: int = PICO_MIN,  # Mínimo de coincidencias alineadas para aceptar
+    razon_min: float = RAZON_MIN,  # Mínima razón entre el mejor pico y el segundo para aceptar
+    tolerancia: int = TOLERANCIA_DESFASE,  # Tolerancia del histograma [tramos]
+) -> dict:  # Devuelve la respuesta y los datos para evaluarla
+    """
+    1) Preprocesa el fragmento igual que las canciones (B1) y calcula sus hashes (B2 a B4).
+    2) Busca los hashes en el índice y, por canción, arma el histograma de desfases t_canción − t_fragmento.
+    3) La candidata es la canción con la barra más alta (pico). El desfase de esa barra da el inicio:
+       inicio [s] = desfase · H / fs (promediando los desfases que forman la barra, para afinar).
+    4) Confianza = pico / pico de la segunda mejor canción. Si pico < pico_min o confianza < razon_min
+       la respuesta es "no encontrado" (id = None).
+    """
+    reloj = time.perf_counter()  # Parte el cronómetro (tiempo de consulta)
+    y, fs_y = preprocesar(x, fs)  # B1: mono y a 11 025 Hz, igual que las canciones de la base
+    huellas = huella(y, fs_y)  # B2 + B3 + B4: hashes del fragmento
+    candidatos = []  # (pico, id_canción, desfase afinado) de cada canción con coincidencias
+    for id_cancion, desfases in coincidencias(huellas, base["indice"]).items():  # Repite para cada canción encontrada
+        valores, cuentas = histograma_desfases(desfases, tolerancia)  # Su histograma de desfases
+        k = int(np.argmax(cuentas))  # Barra más alta
+        cerca = desfases[np.abs(desfases - valores[k]) <= tolerancia]  # Desfases que forman esa barra
+        candidatos.append((int(cuentas[k]), id_cancion, float(np.mean(cerca))))  # Pico, canción y desfase promedio
+    candidatos.sort(key=lambda c: (-c[0], c[1]))  # De mayor a menor pico (si empatan, primero el id menor)
+    pico, id_mejor, desfase = candidatos[0] if candidatos else (0, None, 0.0)  # La mejor canción (o nada)
+    pico_segundo = candidatos[1][0] if len(candidatos) > 1 else 0  # Pico de la segunda mejor (0 si no hay)
+    confianza = pico / max(pico_segundo, 1)  # Cuántas veces más alto es el mejor pico que el segundo
+    encontrado = id_mejor is not None and pico >= pico_min and confianza >= razon_min  # Pasa los dos umbrales
+    return {  # Respuesta completa
+        "id": id_mejor if encontrado else None,  # Canción reconocida (None = no encontrado)
+        "nombre": base["canciones"][id_mejor] if encontrado else None,  # Su nombre
+        "inicio_s": desfase * H_PASO / fs_y,  # Segundo de la canción donde empieza el fragmento [s]
+        "encontrado": encontrado,  # Si pasó los umbrales
+        "id_candidato": id_mejor,  # Mejor canción aunque no pase los umbrales (para calibrar)
+        "pico": pico,  # Coincidencias alineadas de la mejor canción
+        "pico_segundo": pico_segundo,  # Coincidencias alineadas de la segunda
+        "confianza": confianza,  # pico / pico_segundo
+        "n_hashes": len(huellas),  # Hashes del fragmento
+        "tiempo_s": time.perf_counter() - reloj,  # Tiempo de consulta [s]
+    }
+
+
+# ============CASO B7: evaluación (fragmentos 2/5/10 s × SNR 10/0/−5 dB)============
+
+DURACIONES_FRAGMENTO = (2.0, 5.0, 10.0)  # Largo de los fragmentos [s] (los pide el enunciado)
+SNRS_EVALUACION = (10.0, 0.0, -5.0)  # Niveles de ruido blanco [dB] (los pide el enunciado)
+N_POR_CELDA = 100  # Fragmentos por combinación: con 100, cada fragmento vale 1 punto de exactitud
+
+
+def base_sintetica(  # Base de canciones sintéticas (para cuando todavía no hay música real)
+    n_canciones: int = 30,  # Cuántas canciones (el mínimo del enunciado es 30)
+    duracion: float = 30.0,  # Duración de cada una [s]
+) -> dict:  # Devuelve la base indexada
+    """Indexa ``senal_prueba_constelacion(duracion, semilla=i)`` para i = 0..n-1 (se pueden regenerar)."""
+    senales = ((f"sintetica_{i:02d}", senal_prueba_constelacion(duracion, semilla=i), FS_OBJETIVO)
+               for i in range(n_canciones))  # Una canción distinta por semilla
+    base = indexar_senales(senales)  # Indexa (B5)
+    base["duracion_sintetica"] = duracion  # Recuerda la duración para poder regenerarlas (cargar_cancion)
+    return base  # Devuelve la base
+
+
+def cargar_cancion(  # Vuelve a obtener el audio de una canción de la base, ya preprocesado
+    base: dict,  # Base indexada
+    id_cancion: int,  # Número de la canción
+) -> NDArray[np.float64]:  # Devuelve la señal mono a 11 025 Hz
+    """Lee el archivo (base real) o regenera la canción sintética, y la preprocesa igual que al indexar."""
+    if base.get("rutas"):  # Si la base viene de archivos, lee el archivo y lo preprocesa
+        return preprocesar(*leer_audio(base["rutas"][id_cancion]))[0]
+    if "duracion_sintetica" in base:  # Si es sintética, la regenera con la misma semilla
+        return senal_prueba_constelacion(base["duracion_sintetica"], semilla=id_cancion)
+    raise ValueError("La base no tiene 'rutas' ni 'duracion_sintetica': no se puede recuperar el audio.")
+
+
+def planificar_fragmentos(  # Sortea de qué canción y desde qué muestra sale cada fragmento
+    duraciones_canciones: Sequence[float],  # Duración de cada canción de la base [s]
+    duraciones: Sequence[float] = DURACIONES_FRAGMENTO,  # Largos de fragmento [s]
+    n_por_duracion: int = N_POR_CELDA,  # Fragmentos por largo
+    semilla: int = SEMILLA_POR_DEFECTO,  # Semilla fija: siempre salen los mismos fragmentos
+    fs: int = FS_OBJETIVO,  # Tasa de muestreo [Hz]
+) -> list[tuple[float, int, int]]:  # Devuelve una lista de (largo [s], id_canción, muestra de inicio)
+    """Canción al azar (entre las que alcanzan a durar) e inicio al azar dentro de ella, con semilla fija."""
+    rng = np.random.default_rng(semilla)  # Generador de números aleatorios con la semilla
+    muestras = np.round(np.asarray(duraciones_canciones) * fs).astype(int)  # Largo de cada canción [muestras]
+    plan = []  # Aquí se juntan los fragmentos
+    for d in duraciones:  # Repite para cada largo de fragmento
+        n_frag = round(d * fs)  # Largo del fragmento [muestras]
+        validas = np.flatnonzero(muestras >= n_frag)  # Canciones que duran al menos eso
+        if validas.size == 0:  # Si ninguna canción es tan larga, lanza un error
+            raise ValueError(f"Ninguna canción dura al menos {d} s.")
+        for id_c in rng.choice(validas, size=n_por_duracion):  # Sortea las canciones (pueden repetirse)
+            inicio = int(rng.integers(0, muestras[id_c] - n_frag + 1))  # Sortea el inicio dentro de la canción
+            plan.append((float(d), int(id_c), inicio))  # Guarda el fragmento
+    return plan  # Devuelve el plan
+
+
+def evaluar(  # Prueba el reconocedor con muchos fragmentos con ruido
+    base: dict,  # Base indexada
+    duraciones: Sequence[float] = DURACIONES_FRAGMENTO,  # Largos de fragmento [s]
+    snrs_db: Sequence[float] = SNRS_EVALUACION,  # Niveles de ruido [dB]
+    n_por_celda: int = N_POR_CELDA,  # Fragmentos por combinación
+    semilla: int = SEMILLA_POR_DEFECTO,  # Semilla fija (fragmentos y ruido reproducibles)
+) -> list[dict]:  # Devuelve una fila por consulta
+    """
+    Cada fragmento se corta de la canción ya preprocesada (mono, 11 025 Hz) y se prueba con cada SNR.
+    La SNR se define sobre el fragmento: potencia del ruido = potencia del fragmento / 10^(SNR/10).
+    Los mismos fragmentos se usan con las tres SNR, para que solo cambie el ruido.
+    """
+    fs = FS_OBJETIVO  # Tasa de muestreo de trabajo [Hz]
+    plan = planificar_fragmentos(base["duraciones"], duraciones, n_por_celda, semilla, fs)  # Sorteo de fragmentos
+    resultados = []  # Aquí se juntan las respuestas
+    for id_c in sorted({id_frag for _, id_frag, _ in plan}):  # Cada canción se carga una sola vez
+        cancion = cargar_cancion(base, id_c)  # Audio preprocesado de la canción
+        for i, (d, id_frag, inicio) in enumerate(plan):  # Recorre los fragmentos del plan
+            if id_frag != id_c:  # Si el fragmento es de otra canción, lo salta
+                continue
+            fragmento = cancion[inicio : inicio + round(d * fs)]  # Corta el fragmento
+            for j, snr in enumerate(snrs_db):  # Lo prueba con cada nivel de ruido
+                ruidoso = agregar_ruido(fragmento, snr, semilla=semilla + 10 * i + j)  # Ruido distinto en cada consulta
+                r = identificar(ruidoso, fs, base)  # Consulta
+                acierto = r["id"] == id_c  # ¿Reconoció la canción correcta?
+                resultados.append({  # Guarda todo lo necesario para la tabla
+                    "duracion_s": d, "snr_db": float(snr), "id_real": id_c, "id": r["id"],
+                    "acierto": acierto, "inicio_real_s": inicio / fs, "inicio_s": r["inicio_s"],
+                    "error_inicio_s": abs(r["inicio_s"] - inicio / fs) if acierto else float("nan"),
+                    "pico": r["pico"], "confianza": r["confianza"], "tiempo_s": r["tiempo_s"],
+                })
+    return resultados  # Devuelve todas las consultas
+
+
+def resumen_evaluacion(resultados: list[dict]) -> list[dict]:  # Junta las consultas en una fila por combinación
+    """
+    Por cada (largo, SNR): n, exactitud (% bien identificadas), % no encontrado, error del segundo de
+    inicio en los aciertos (media, mediana, máximo) y tiempo medio de consulta.
+    """
+    celdas = []  # Una fila por combinación
+    combinaciones = sorted({(r["duracion_s"], r["snr_db"]) for r in resultados}, key=lambda c: (c[0], -c[1]))  # Largo ↑, SNR ↓
+    for d, snr in combinaciones:  # Repite para cada combinación
+        filas = [r for r in resultados if (r["duracion_s"], r["snr_db"]) == (d, snr)]  # Sus consultas
+        errores = np.array([r["error_inicio_s"] for r in filas if r["acierto"]])  # Error de inicio de los aciertos
+        celdas.append({  # Resumen de la combinación
+            "duracion_s": d, "snr_db": snr, "n": len(filas),
+            "exactitud": float(np.mean([r["acierto"] for r in filas])),
+            "no_encontrado": float(np.mean([r["id"] is None for r in filas])),
+            "error_media_s": float(errores.mean()) if errores.size else float("nan"),
+            "error_mediana_s": float(np.median(errores)) if errores.size else float("nan"),
+            "error_max_s": float(errores.max()) if errores.size else float("nan"),
+            "tiempo_ms": 1000 * float(np.mean([r["tiempo_s"] for r in filas])),
+        })
+    return celdas  # Devuelve la tabla
+
+
+def imprimir_evaluacion(celdas: list[dict]) -> None:  # Muestra la tabla 3×3 y el detalle en la consola
+    """Tabla de exactitud (filas = largo, columnas = SNR) y detalle por combinación."""
+    duraciones = list(dict.fromkeys(c["duracion_s"] for c in celdas))  # Largos, en orden
+    snrs = list(dict.fromkeys(c["snr_db"] for c in celdas))  # SNR, en orden
+    exactitud = {(c["duracion_s"], c["snr_db"]): c["exactitud"] for c in celdas}  # Para buscar rápido
+    print(f"\n=== Evaluación: exactitud (n = {celdas[0]['n']} fragmentos por celda) ===")  # Título
+    print(f"{'largo':>7} | " + " | ".join(f"SNR {s:+.0f} dB" for s in snrs))  # Encabezado
+    for d in duraciones:  # Una fila por largo
+        print(f"{d:5.0f} s | " + " | ".join(f"{exactitud[(d, s)]:10.0%}" for s in snrs))
+    print(f"\n{'largo':>7} | {'SNR':>6} | {'n':>4} | {'exactitud':>9} | {'no encontr.':>11} | "
+          f"{'error inicio media / mediana / máx [ms]':>40} | {'consulta [ms]':>13}")  # Encabezado del detalle
+    for c in celdas:  # Una fila por combinación
+        errores = f"{1000 * c['error_media_s']:.0f} / {1000 * c['error_mediana_s']:.0f} / {1000 * c['error_max_s']:.0f}"
+        print(f"{c['duracion_s']:5.0f} s | {c['snr_db']:+4.0f} dB | {c['n']:4d} | {c['exactitud']:9.0%} | "
+              f"{c['no_encontrado']:11.0%} | {errores:>40} | {c['tiempo_ms']:13.1f}")
 
 # ===========FUNCIONES AUXILIARES: figuras del preprocesamiento================
 
@@ -881,8 +1092,151 @@ def barrido_hashes(  # Prueba varios F, zonas y cuantizaciones: cuántos hashes,
     return filas  # Devuelve la tabla
 
 
+def graficar_histograma_desfases(  # Histograma de desfases de la canción correcta vs una incorrecta
+    base: dict,  # Base indexada
+    duracion: float = 5.0,  # Largo del fragmento [s]
+    snr_db: float = 0.0,  # Ruido del fragmento [dB]
+    semilla: int = SEMILLA_POR_DEFECTO,  # Semilla del sorteo del fragmento y del ruido
+    carpeta_salida: Path = Path("out"),  # Carpeta donde se guarda la figura
+) -> Path:  # Devuelve la ruta de la imagen
+    """Histogramas SIN tolerancia (barras de 1 tramo) para la canción correcta y la incorrecta con más coincidencias."""
+    fs = FS_OBJETIVO  # Tasa de muestreo de trabajo [Hz]
+    (_, id_real, inicio), = planificar_fragmentos(base["duraciones"], (duracion,), 1, semilla, fs)  # Un fragmento
+    fragmento = cargar_cancion(base, id_real)[inicio : inicio + round(duracion * fs)]  # Lo corta
+    ruidoso = agregar_ruido(fragmento, snr_db, semilla=semilla)  # Le suma ruido
+    por_cancion = coincidencias(huella(ruidoso, fs), base["indice"])  # Desfases por canción
+    otras = {c: d for c, d in por_cancion.items() if c != id_real}  # Solo las canciones incorrectas
+    id_malo = max(otras, key=lambda c: histograma_desfases(otras[c], 0)[1].max())  # La incorrecta con el pico más alto
+
+    _, ejes = plt.subplots(1, 2, figsize=(13, 4.5), sharey=True)  # Dos gráficos lado a lado, misma escala vertical
+    for ax, id_c, color in zip(ejes, (id_real, id_malo), ("tab:green", "tab:red")):  # Correcta e incorrecta
+        valores, cuentas = histograma_desfases(por_cancion.get(id_c, np.array([], dtype=np.int64)), 0)  # Su histograma
+        ax.bar(valores * H_PASO / fs, cuentas, width=H_PASO / fs, color=color)  # Barras de 1 tramo, eje en segundos
+        if id_c == id_real:  # Si es la correcta, marca el inicio verdadero del fragmento
+            ax.axvline(inicio / fs, color="k", linestyle="--", linewidth=1, label=f"inicio real = {inicio / fs:.2f} s")
+            ax.legend()  # Muestra la leyenda
+        tipo = "correcta" if id_c == id_real else "incorrecta"  # Texto del título
+        ax.set_title(f"Canción {tipo} ({base['canciones'][id_c]}): pico = {cuentas.max()} coincidencias")
+        ax.set_xlabel("Desfase t_canción − t_fragmento [s]")  # Nombre del eje X
+        ax.grid(True, alpha=0.3)  # Cuadrícula suave
+    ejes[0].set_ylabel("Coincidencias de hashes")  # Nombre del eje Y
+    plt.suptitle(f"Histograma de desfases: fragmento de {duracion:.0f} s con SNR = {snr_db:.0f} dB")  # Título general
+    return _guardar(carpeta_salida / "caso_b6_histograma_desfases.png")  # Guarda la figura
+
+
+def calibrar_confianza(  # Justifica el umbral de "no encontrado" comparando consultas correctas con impostores
+    base: dict,  # Base indexada
+    duracion: float = 2.0,  # Largo del fragmento [s] (el más difícil)
+    snr_db: float = -5.0,  # Ruido [dB] (el más difícil)
+    n: int = 60,  # Fragmentos de cada tipo
+    semilla: int = SEMILLA_POR_DEFECTO,  # Semilla del sorteo y del ruido
+    carpeta_salida: Path = Path("out"),  # Carpeta donde se guarda la figura
+) -> dict[str, float]:  # Devuelve los números de la calibración
+    """
+    Correctas: fragmentos de canciones de la base. Impostores (NO están en la base): los mismos
+    fragmentos al revés en el tiempo (mismo tipo de sonido, otra canción) y ruido blanco puro.
+    Para cada consulta se anota el pico y la confianza de la mejor candidata.
+    """
+    fs = FS_OBJETIVO  # Tasa de muestreo de trabajo [Hz]
+    rng = np.random.default_rng(semilla)  # Generador para el ruido puro
+    puntos: dict[str, list[tuple[int, float]]] = {"correcta": [], "al revés": [], "ruido puro": []}  # (pico, confianza)
+    plan = planificar_fragmentos(base["duraciones"], (duracion,), n, semilla, fs)  # Sorteo de fragmentos
+    for i, (_, id_c, inicio) in enumerate(plan):  # Repite para cada fragmento
+        fragmento = cargar_cancion(base, id_c)[inicio : inicio + round(duracion * fs)]  # Lo corta
+        consultas = {  # Las tres versiones del fragmento
+            "correcta": agregar_ruido(fragmento, snr_db, semilla=i),  # El fragmento con ruido
+            "al revés": agregar_ruido(fragmento[::-1], snr_db, semilla=i),  # El mismo, al revés en el tiempo
+            "ruido puro": rng.standard_normal(fragmento.size),  # Solo ruido blanco
+        }
+        for tipo, x in consultas.items():  # Consulta cada versión
+            r = identificar(x, fs, base)  # Busca en la base
+            if tipo != "correcta" or r["id_candidato"] == id_c:  # Si es correcta, solo cuenta si la candidata es la canción real
+                puntos[tipo].append((r["pico"], r["confianza"]))
+
+    pasa = {t: np.mean([p >= PICO_MIN and c >= RAZON_MIN for p, c in v]) if v else float("nan")
+            for t, v in puntos.items()}  # Fracción que pasa los umbrales
+    resultado = {  # Números para el informe
+        "pico_min_correctas": min(p for p, _ in puntos["correcta"]),
+        "confianza_min_correctas": min(c for _, c in puntos["correcta"]),
+        "pico_max_impostores": max(p for t in ("al revés", "ruido puro") for p, _ in puntos[t]),
+        "confianza_max_impostores": max(c for t in ("al revés", "ruido puro") for _, c in puntos[t]),
+        "aceptadas_correctas": float(pasa["correcta"]),
+        "aceptados_impostores": float(np.mean([pasa["al revés"], pasa["ruido puro"]])),
+    }
+    print(f"\n=== Calibración del umbral de 'no encontrado' (fragmentos de {duracion:.0f} s, SNR = {snr_db:.0f} dB) ===")
+    print(f"Correctas:  pico mínimo = {resultado['pico_min_correctas']}, "
+          f"confianza mínima = {resultado['confianza_min_correctas']:.1f}, aceptadas = {pasa['correcta']:.0%}")
+    print(f"Impostores: pico máximo = {resultado['pico_max_impostores']}, "
+          f"confianza máxima = {resultado['confianza_max_impostores']:.1f}, "
+          f"aceptados = {pasa['al revés']:.0%} (al revés), {pasa['ruido puro']:.0%} (ruido puro)")
+    print(f"Umbral elegido: pico >= {PICO_MIN} y confianza >= {RAZON_MIN:.0f}")
+
+    plt.figure(figsize=(8, 5))  # Crea la figura
+    estilos = {"correcta": ("tab:green", "o"), "al revés": ("tab:red", "x"), "ruido puro": ("tab:gray", "+")}  # Color y símbolo
+    for tipo, v in puntos.items():  # Un grupo de puntos por tipo de consulta
+        sacudida = rng.uniform(-0.3, 0.3, size=(len(v), 2))  # Pequeño corrimiento para que no se tapen los puntos iguales
+        color, marca = estilos[tipo]  # Color y símbolo de este tipo
+        plt.scatter(np.array([p for p, _ in v]) + sacudida[:, 0], np.array([c for _, c in v]) + sacudida[:, 1],
+                    color=color, marker=marca, alpha=0.7, label=f"{tipo} (n = {len(v)})")
+    plt.axvline(PICO_MIN, color="k", linestyle="--", linewidth=1)  # Umbral de pico
+    plt.axhline(RAZON_MIN, color="k", linestyle="--", linewidth=1)  # Umbral de confianza
+    plt.text(PICO_MIN * 1.05, RAZON_MIN * 1.1, "zona aceptada", fontsize=9)  # Etiqueta de la zona aceptada
+    plt.title(f"Calibración de 'no encontrado' ({duracion:.0f} s, SNR = {snr_db:.0f} dB)")  # Título
+    plt.xlabel("Pico: coincidencias alineadas de la mejor canción")  # Nombre del eje X
+    plt.ylabel("Confianza: pico / segundo pico")  # Nombre del eje Y
+    plt.grid(True, alpha=0.3)  # Cuadrícula suave
+    plt.legend()  # Muestra la leyenda
+    _guardar(carpeta_salida / "caso_b6_confianza.png")  # Guarda la figura
+    return resultado  # Devuelve los números
+
+
+def graficar_evaluacion(  # Mapas de calor de la evaluación: exactitud y error del segundo de inicio
+    celdas: list[dict],  # Resultado de resumen_evaluacion
+    carpeta_salida: Path = Path("out"),  # Carpeta donde se guarda la figura
+) -> Path:  # Devuelve la ruta de la imagen
+    """Dos mapas 3×3 (filas = largo del fragmento, columnas = SNR): exactitud [%] y error mediano de inicio [ms]."""
+    duraciones = list(dict.fromkeys(c["duracion_s"] for c in celdas))  # Largos, en orden
+    snrs = list(dict.fromkeys(c["snr_db"] for c in celdas))  # SNR, en orden
+    tabla = {(c["duracion_s"], c["snr_db"]): c for c in celdas}  # Para buscar rápido
+    mapas = [  # (columna, título, escala de colores, multiplicador, formato, mínimo, máximo)
+        ("exactitud", "Exactitud [%]", "RdYlGn", 100, "{:.0f}", 0, 100),
+        ("error_mediana_s", "Error mediano del segundo de inicio [ms]", "Blues", 1000, "{:.0f}", 0, None),
+    ]
+    _, ejes = plt.subplots(1, 2, figsize=(12, 4.2))  # Dos mapas lado a lado
+    for ax, (col, titulo, cmap, mult, fmt, vmin, vmax) in zip(ejes, mapas):  # Repite para cada mapa
+        M = np.array([[mult * tabla[(d, s)][col] for s in snrs] for d in duraciones])  # Matriz 3×3
+        im = ax.imshow(M, cmap=cmap, vmin=vmin, vmax=vmax, aspect="auto")  # Dibuja los colores
+        for i in range(len(duraciones)):  # Recorre las filas (largos del fragmento)
+            for j in range(len(snrs)):  # Recorre las columnas (SNR) y escribe el número dentro de cada casilla
+                r, g, b, _ = im.cmap(im.norm(M[i, j]))  # Color del fondo de la casilla
+                color = "white" if 0.299 * r + 0.587 * g + 0.114 * b < 0.5 else "black"  # Si el fondo es oscuro, texto blanco
+                ax.text(j, i, fmt.format(M[i, j]), ha="center", va="center", fontsize=12, color=color)
+        ax.set_xticks(range(len(snrs)), [f"{s:+.0f} dB" for s in snrs])  # Nombres de las columnas
+        ax.set_yticks(range(len(duraciones)), [f"{d:.0f} s" for d in duraciones])  # Nombres de las filas
+        ax.set_xlabel("SNR")  # Nombre del eje X
+        ax.set_ylabel("Largo del fragmento")  # Nombre del eje Y
+        ax.set_title(titulo)  # Título
+        plt.colorbar(im, ax=ax)  # Barra de colores
+    plt.suptitle(f"Evaluación del reconocedor (n = {celdas[0]['n']} fragmentos por celda)")  # Título general
+    return _guardar(carpeta_salida / "caso_b7_evaluacion.png")  # Guarda la figura
+
+
+def evaluacion_caso(  # Corre la evaluación completa: consultas, tabla y figura
+    base: dict,  # Base indexada
+    n_por_celda: int = N_POR_CELDA,  # Fragmentos por combinación
+    carpeta_salida: Path = Path("out"),  # Carpeta donde se guarda la figura
+) -> list[dict]:  # Devuelve la tabla resumen
+    """Evalúa 3 largos × 3 SNR, imprime la tabla y guarda el mapa de calor."""
+    reloj = time.perf_counter()  # Parte el cronómetro
+    celdas = resumen_evaluacion(evaluar(base, n_por_celda=n_por_celda))  # Consultas y resumen
+    imprimir_evaluacion(celdas)  # Tabla en la consola
+    print(f"Tiempo total de la evaluación: {time.perf_counter() - reloj:.0f} s")  # Cuánto tardó todo
+    graficar_evaluacion(celdas, carpeta_salida)  # Figura
+    return celdas  # Devuelve la tabla
+
+
 def main() -> None:  # Corre las figuras del caso B
-    """Genera las figuras y tablas de B1 a B4 e indexa la base de canciones (B5)."""
+    """Genera las figuras y tablas de B1 a B4, indexa la base (B5), y prueba la búsqueda (B6) y la evaluación (B7)."""
     carpeta_salida = Path("out")  # Carpeta donde se guardan las figuras
     graficar_filtro_antialiasing(carpeta_salida=carpeta_salida)  # Justificación de fc y n_coef
     demo_antialiasing(carpeta_salida=carpeta_salida)  # Qué pasa si se omite el filtro
@@ -891,7 +1245,11 @@ def main() -> None:  # Corre las figuras del caso B
     barrido_constelacion(carpeta_salida=carpeta_salida)  # Justificación de vecindad y umbral
     graficar_constelacion(carpeta_salida=carpeta_salida)  # Constelación sobre el espectrograma
     barrido_hashes(carpeta_salida=carpeta_salida)  # Justificación de F, zona objetivo y cuantización
-    imprimir_resumen_base(base_de_canciones())  # Indexa la base y muestra tiempo y tamaño del índice
+    base = base_de_canciones()  # Indexa la base (o la carga del caché)
+    imprimir_resumen_base(base)  # Muestra tiempo de indexado y tamaño del índice
+    graficar_histograma_desfases(base, carpeta_salida=carpeta_salida)  # Histograma: canción correcta vs incorrecta
+    calibrar_confianza(base, carpeta_salida=carpeta_salida)  # Justificación del umbral de "no encontrado"
+    evaluacion_caso(base, carpeta_salida=carpeta_salida)  # Tabla 3×3 y mapa de calor
 
 
 if __name__ == "__main__":  # Solo si ejecutas ESTE archivo directamente (no si otro archivo lo importa), corre las figuras
