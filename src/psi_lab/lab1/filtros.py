@@ -1,6 +1,7 @@
 import numpy as np
 
 from psi_lab.lab1.convolucion import convolucion_fft
+from psi_lab.lab1.dft import fft
 
 
 def _obtener_ventana(ventana, n_coef):  # Helper interno para construir el vector de ventana de longitud n_coef
@@ -112,15 +113,26 @@ def fir_rechazabanda(f1, f2, fs, n_coef, ventana="hamming"):  # Define filtro FI
 
 
 def respuesta_frecuencia(h, fs, n=4096):  # Calcula la respuesta en frecuencia compleja de un filtro FIR h
-    """Retorna (freqs, H) con H complejo."""
+    """
+    Retorna (freqs, H) con H complejo: la DTFT de h, H(f) = sum_m h[m] exp(-2j pi f m / fs),
+    evaluada en f_k = k · fs / n para k = 0..n//2 (de 0 a fs/2). Ambos de forma (n//2 + 1,).
+
+    Como exp(-2j pi k m / n) se repite cada n muestras, H(f_k) es la DFT de largo n de h "plegada":
+    h_n[r] = sum de los h[m] con m mod n = r. Si len(h) <= n esto es solo rellenar con ceros; si
+    len(h) > n el valor sigue siendo exacto (no se recorta h). La DFT se hace con ``fft`` propia.
+    """
     if fs <= 0:  # Valida que fs sea positivo
         raise ValueError("fs debe ser mayor que 0.")  # Lanza error si fs <= 0
     if n <= 0:  # Valida que el número de puntos n sea positivo
         raise ValueError("n debe ser mayor que 0.")  # Lanza error si n <= 0
 
     h = np.asarray(h, dtype=float)  # Convierte h en arreglo NumPy de tipo float
-    H = np.fft.rfft(h, n=n)  # Evalúa la DTFT muestreada en n puntos (rango unilateral 0..fs/2)
-    freqs = np.fft.rfftfreq(n, d=1.0 / fs)  # Genera el vector de frecuencias en Hz correspondiente a H
+    n = int(n)  # Cantidad de puntos de la DFT
+    h_plegada = np.zeros(n, dtype=float)  # h llevada a largo n (relleno con ceros o plegado)
+    np.add.at(h_plegada, np.arange(h.shape[0]) % n, h)  # Suma cada h[m] en la posición m mod n
+    n_pos = n // 2 + 1  # Frecuencias de 0 a fs/2
+    H = fft(h_plegada)[:n_pos]  # DTFT muestreada en f_k = k·fs/n (FFT propia)
+    freqs = np.arange(n_pos) * (fs / n)  # Frecuencia de cada punto [Hz]
     return freqs, H  # Devuelve la tupla (freqs, H) con H complejo
 
 

@@ -1,5 +1,7 @@
 import numpy as np
 
+from psi_lab.lab1.dft import fft, ifft
+
 
 def convolucion_directa(x, h):
     """Convolucion lineal completa (largo len(x) + len(h) - 1), por definicion."""
@@ -26,7 +28,12 @@ def convolucion_directa(x, h):
     return y  # Devuelve el arreglo resultante de la convolución lineal
 
 def convolucion_fft(x, h):
-    """Misma convolucion lineal, via el teorema de la convolucion."""
+    """
+    Misma convolucion lineal, via el teorema de la convolucion: y = IDFT(DFT(x) · DFT(h)).
+
+    Ambas señales se rellenan con ceros hasta nfft >= len(x) + len(h) - 1 (potencia de 2), para que
+    la convolucion circular de largo nfft coincida con la lineal. Usa ``fft``/``ifft`` propias (dft.py).
+    """
     x = np.asarray(x, dtype=float)  # Convierte la señal x en arreglo NumPy de tipo float
     h = np.asarray(h, dtype=float)  # Convierte la respuesta al impulso h en arreglo NumPy de tipo float
 
@@ -39,8 +46,12 @@ def convolucion_fft(x, h):
     L = N + M - 1  # Largo objetivo de la convolución lineal completa
     nfft = 1 << (L - 1).bit_length()  # Calcula la siguiente potencia de 2 mayor o igual a L para evitar solapamiento circular
 
-    X = np.fft.rfft(x, n=nfft)  # Calcula la FFT real de x rellenada con ceros hasta nfft
-    H = np.fft.rfft(h, n=nfft)  # Calcula la FFT real de h rellenada con ceros hasta nfft
-    y_circular = np.fft.irfft(X * H, n=nfft)  # Multiplica en frecuencia y vuelve al dominio del tiempo con IFFT real
+    x_pad = np.zeros(nfft)  # x rellenada con ceros hasta nfft
+    x_pad[:N] = x
+    h_pad = np.zeros(nfft)  # h rellenada con ceros hasta nfft
+    h_pad[:M] = h
+    X = fft(x_pad)  # DFT de x (FFT propia)
+    H = fft(h_pad)  # DFT de h (FFT propia)
+    y_circular = ifft(X * H).real  # Multiplica en frecuencia y vuelve al tiempo; x y h son reales, así que y también
 
     return y_circular[:L]  # Recorta las primeras L muestras para entregar exactamente la convolución lineal completa
