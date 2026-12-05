@@ -40,11 +40,11 @@ def a_mono(x: NDArray[np.float64]) -> NDArray[np.float64]:  # Junta los canales 
     if x.ndim == 1:  # Si ya tiene un solo canal (vector)
         return x  
     if x.ndim == 2:  # Si viene como (n_muestras, n_canales)
-        return x.mean(axis=1) #promedia los canales en cada instante (fila)
+        return x.mean(axis=1) #promedia los canales en cada instante , esto se debe a que finalmente las grabaciones en sterio tienen dos grabaciones casi iguales, por lo tanto similares muestras
     raise ValueError("x debe tener forma (n_muestras,) o (n_muestras, n_canales).")
 
 
-def disenar_antialiasing(  # Diseña el pasabajos que se aplica ANTES de bajar la tasa de muestreo
+def disenar_antialiasing( # Calcula los coeficientes del pasabajos que remuestrear aplica ANTES de bajar la tasa de muestreo
     fs: float,  # Tasa de muestreo de la señal que se va a filtrar [Hz]
     fs_destino: float = FS_OBJETIVO,  # Tasa de muestreo a la que se quiere llegar [Hz]
     fraccion_paso: float = FRACCION_PASO,  # Hasta qué fracción de la Nyquist de destino se deja pasar
@@ -69,7 +69,7 @@ def disenar_antialiasing(  # Diseña el pasabajos que se aplica ANTES de bajar l
     return fir_pasabajos(fc, fs, n_coef, ventana), fc  # Coeficientes del filtro y su corte
 
 
-def remuestrear(  # Cambia la tasa de muestreo de fs a fs_destino
+def remuestrear(  # Toma la señal x y la filtra basado en los calculos que se hacen en la funcion disenar_antialiasing, esto evita que finalmente se generen picos falsos que ensuciarian la muestra que queremos probar
     x: NDArray[np.float64],  # Señal mono
     fs: int,  # Tasa de muestreo original [Hz]
     fs_destino: int = FS_OBJETIVO,  # Tasa de muestreo final [Hz]
@@ -122,11 +122,11 @@ def preprocesar(  # Deja una canción lista para el reconocedor: mono y a 11 025
 # ============CASO B2: espectrograma (STFT) propio============
 
 N_VENTANA = 2048  # Muestras por tramo: Δf = 11025/2048 ≈ 5,4 Hz y cada tramo dura ≈ 186 ms
-H_PASO = 512  # Avance entre tramos: ≈ 46 ms (75 % de traslape con N = 2048)
+H_PASO = 1024  # Avance entre tramos: ≈ 93 ms (50 % de traslape con N = 2048: mínimo con el que Hann cubre parejo cada muestra)
 VENTANAS_STFT = {"rect": np.ones, "hann": np.hanning, "hamming": np.hamming}  # Ventanas de la parte común
 
 
-def espectrograma(  # Espectro de cada tramo corto de la señal: qué frecuencias hay en cada momento
+def espectrograma(  # El espectrograma devuelve una tabla donde cada casilla dice cuánto suena una frecuencia (fila) durante un intervalo corto de tiempo (columna).
     x: NDArray[np.float64],  # Señal mono
     fs: float,  # Tasa de muestreo [Hz]
     N: int = N_VENTANA,  # Muestras por tramo (largo de la ventana)
@@ -182,7 +182,7 @@ def a_db(S: NDArray[np.float64], piso_db: float = -120.0) -> NDArray[np.float64]
 
 # ============CASO B3: constelación de picos============
 
-VECINDAD = (41, 17)  # (casilleros de frecuencia, tramos) ≈ (220 Hz, 0,79 s): región donde un pico debe ser el mayor
+VECINDAD = (41, 9)  # (casilleros de frecuencia, tramos) ≈ (220 Hz, 0,84 s): región donde un pico debe ser el mayor
 UMBRAL_DB = 15.0  # Un pico debe estar al menos 15 dB sobre la mediana del espectrograma (descarta ruido)
 BANDA_UTIL = (300.0, 4000.0)  # Solo se buscan picos entre 300 y 4000 Hz [Hz]
 
@@ -267,11 +267,11 @@ def repetibilidad(  # Qué fracción de los picos de "a" vuelve a aparecer en "b
 # ============CASO B4: huellas (hashes de pares ancla-objetivo)============
 
 FAN_OUT = 5  # F: cada ancla se empareja con hasta 5 picos de su zona objetivo
-DT_MIN = 1  # La zona objetivo empieza 1 tramo después del ancla (≈ 46 ms)
-DT_MAX = 32  # La zona objetivo termina 32 tramos después del ancla (≈ 1,5 s): cabe en un fragmento de 2 s
+DT_MIN = 1  # La zona objetivo empieza 1 tramo después del ancla (≈ 93 ms)
+DT_MAX = 16  # La zona objetivo termina 16 tramos después del ancla (≈ 1,5 s): cabe en un fragmento de 2 s
 DF_MAX = 200  # El objetivo está a lo más 200 casilleros (≈ 1077 Hz) arriba o abajo del ancla
 Q_F = 1  # Cuantización de frecuencia: 1 = casilleros tal cual (5,4 Hz)
-Q_T = 4  # Cuantización de Δt: se agrupa de a 4 tramos (≈ 186 ms) para tolerar picos corridos con el ruido
+Q_T = 2  # Cuantización de Δt: se agrupa de a 2 tramos (≈ 186 ms) para tolerar picos corridos con el ruido
 BITS_F = 10  # Bits para cada frecuencia en el entero (casilleros 0..1023)
 BITS_DT = 6  # Bits para Δt en el entero (0..63)
 
@@ -881,13 +881,13 @@ def comparar_parametros_espectrograma(  # Compara N = 1024, 2048 y 4096 (H = N/4
     return _guardar(carpeta_salida / "caso_b2_comparacion_espectrogramas.png")  # Guarda la figura
 
 
-def graficar_espectrograma(  # Espectrograma elegido (N = 2048, H = 512, Hann) de una canción sintética
+def graficar_espectrograma(  # Espectrograma elegido (N = 2048, H = 1024, Hann) de una canción sintética
     fs: int = FS_OBJETIVO,  # Tasa de muestreo [Hz]
     carpeta_salida: Path = Path("out"),  # Carpeta donde se guarda la figura
 ) -> Path:  # Devuelve la ruta de la imagen
     """Espectrograma en dB con los parámetros elegidos, sobre una canción sintética de 5 s."""
     _, x = cancion_sintetica(5.0, fs=fs, semilla=1)  # Canción sintética: notas de 0,25 s
-    tiempos, freqs, S = espectrograma(x, fs)  # Espectrograma con N = 2048, H = 512, Hann
+    tiempos, freqs, S = espectrograma(x, fs)  # Espectrograma con N = 2048, H = 1024, Hann
     plt.figure(figsize=(9, 4.5))  # Crea la figura
     plt.pcolormesh(tiempos, freqs, a_db(S), shading="auto", vmin=-80, vmax=0, cmap="magma")  # Imagen tiempo-frecuencia
     plt.colorbar(label="Amplitud [dB]")  # Barra con la escala de colores
@@ -896,6 +896,104 @@ def graficar_espectrograma(  # Espectrograma elegido (N = 2048, H = 512, Hann) d
     plt.xlabel("Tiempo [s]")  # Nombre del eje X
     plt.ylabel("Frecuencia [Hz]")  # Nombre del eje Y
     return _guardar(carpeta_salida / "caso_b2_espectrograma.png")  # Guarda la figura
+
+
+def comparar_paso_espectrograma(  # Compara varios H (con N = 2048) para justificar el paso elegido
+    pasos: tuple[int, ...] = (256, 512, 1024, 2048),  # Valores de H a comparar (87,5 %, 75 %, 50 % y 0 % de traslape)
+    snrs_db: tuple[float, ...] = (-5.0, -10.0),  # -5 dB es lo peor del enunciado; -10 dB es solo prueba de estrés
+    duracion_fragmento: float = 2.0,  # Fragmentos de 2 s (el caso más difícil)
+    n_fragmentos: int = 100,  # Fragmentos por SNR
+    fs: int = FS_OBJETIVO,  # Tasa de muestreo [Hz]
+    carpeta_salida: Path = Path("out"),  # Carpeta donde se guarda la figura
+) -> list[dict[str, float]]:  # Devuelve una fila por H
+    """
+    Izquierda: suma de ventanas Hann corridas en H (si la suma es pareja, cada muestra pesa lo mismo).
+    Derecha: exactitud y tiempo de consulta del reconocedor completo con cada H.
+
+    Para que la comparación sea justa, la vecindad, la zona objetivo y la cuantización de Δt se
+    reescalan para cada H de modo que duren los MISMOS segundos que con los valores elegidos.
+    """
+    N = N_VENTANA  # Largo del tramo: no cambia en esta comparación
+    vec_s, dtmax_s, qt_s = (v * H_PASO / fs for v in (VECINDAD[1], DT_MAX, Q_T))  # Segundos de cada parámetro elegido
+
+    filas = []  # Resultados de cada H
+    for H in pasos:  # Repite para cada paso
+        paso_s = H / fs  # Duración del paso [s]
+        vecindad = (VECINDAD[0], max(1, round(vec_s / paso_s)) | 1)  # Mismos segundos (impar: "| 1" lo vuelve impar)
+        dt_max = max(1, round(dtmax_s / paso_s))  # Misma zona objetivo en segundos
+        q_t = max(1, round(qt_s / paso_s))  # Misma cuantización de Δt en segundos
+
+        def huella_h(x, H=H, vecindad=vecindad, dt_max=dt_max, q_t=q_t):  # Huella con este H
+            _, freqs, S = espectrograma(x, fs, N=N, H=H)  # Espectrograma con este paso
+            return hashes_de_picos(constelacion(S, freqs, vecindad=vecindad), dt_max=dt_max, q_t=q_t)  # Picos y hashes
+
+        base = base_sintetica()  # Misma base sintética de siempre (para los audios y las duraciones)
+        indice: Indice = {}  # Índice propio, armado con este H
+        for id_c in range(len(base["canciones"])):  # Repite para cada canción
+            agregar_al_indice(indice, id_c, huella_h(cargar_cancion(base, id_c)))  # Guarda sus hashes
+
+        fila = {"H": H, "traslape": 1 - H / N, "vecindad_t": vecindad[1], "dt_max": dt_max, "q_t": q_t}  # Datos de este H
+        plan = planificar_fragmentos(base["duraciones"], (duracion_fragmento,), n_fragmentos, fs=fs)  # Mismos fragmentos para todos los H
+        tiempos_consulta = []  # Tiempo de cada consulta [s]
+        for j, snr in enumerate(snrs_db):  # Repite para cada nivel de ruido
+            aciertos = 0  # Fragmentos bien reconocidos
+            for i, (d, id_c, inicio) in enumerate(plan):  # Repite para cada fragmento
+                x = agregar_ruido(cargar_cancion(base, id_c)[inicio : inicio + round(d * fs)], snr, semilla=10 * i + j)
+                reloj = time.perf_counter()  # Parte el cronómetro
+                picos = []  # (pico, id_canción) de cada canción con coincidencias (igual que en identificar)
+                for id_cand, desfases in coincidencias(huella_h(x), indice).items():  # Busca en el índice
+                    picos.append((int(histograma_desfases(desfases)[1].max()), id_cand))  # Barra más alta de esa canción
+                picos.sort(key=lambda p: (-p[0], p[1]))  # De mayor a menor pico
+                tiempos_consulta.append(time.perf_counter() - reloj)  # Detiene el cronómetro
+                if picos:  # Si hubo coincidencias, aplica la misma regla de decisión que identificar
+                    segundo = picos[1][0] if len(picos) > 1 else 0  # Pico de la segunda mejor
+                    acepta = picos[0][0] >= PICO_MIN and picos[0][0] / max(segundo, 1) >= RAZON_MIN  # Umbrales de B6
+                    aciertos += int(acepta and picos[0][1] == id_c)  # Cuenta si aceptó la canción correcta
+            fila[f"exactitud_{snr:+.0f}"] = aciertos / len(plan)  # Fracción de aciertos
+        fila["consulta_ms"] = 1000 * float(np.median(tiempos_consulta))  # Tiempo típico de consulta
+        fila["hashes_por_s"] = sum(len(v) for v in indice.values()) / float(np.sum(base["duraciones"]))  # Tamaño del índice
+        filas.append(fila)  # Guarda la fila
+
+    print(f"\n=== Espectrograma: comparación del paso H (N = {N}, fragmentos de {duracion_fragmento:.0f} s, "
+          f"n = {n_fragmentos}) ===")  # Título
+    exac_txt = " | ".join(f"exact. {s:+.0f} dB" for s in snrs_db)  # Una columna por SNR
+    print(f"{'H':>5} | {'paso (ms)':>9} | {'traslape':>8} | {exac_txt} | {'consulta (ms)':>13} | {'hashes/s':>8}")
+    for f in filas:  # Una fila por H
+        exac = " | ".join(f"{f[f'exactitud_{s:+.0f}']:13.0%}" for s in snrs_db)  # Exactitud por SNR
+        print(f"{f['H']:5d} | {1000 * f['H'] / fs:9.1f} | {f['traslape']:8.1%} | {exac} | "
+              f"{f['consulta_ms']:13.1f} | {f['hashes_por_s']:8.1f}")
+
+    _, (ax1, ax2) = plt.subplots(1, 2, figsize=(13, 4.5))  # Dos gráficos lado a lado
+    w = np.hanning(N)  # La ventana Hann del espectrograma
+    largo = 6 * N  # Tramo de señal donde se suman las ventanas
+    for H in pasos:  # Izquierda: suma de ventanas corridas en H
+        suma = np.zeros(largo)  # Peso total que recibe cada muestra
+        for inicio in range(-N, largo, H):  # Coloca una ventana cada H muestras
+            a, b = max(inicio, 0), min(inicio + N, largo)  # Parte de la ventana que cae dentro del tramo
+            if a < b:  # Si la ventana cae dentro del tramo, suma su peso
+                suma[a:b] += w[a - inicio : b - inicio]
+        n = np.arange(N, 5 * N)  # Zona central (lejos de los bordes)
+        ax1.plot(n / fs, suma[n] / suma[n].max(), label=f"H = {H} ({1 - H / N:.1%} de traslape)")  # Peso normalizado
+    ax1.set_title("Peso de cada muestra: suma de ventanas Hann corridas en H")  # Título
+    ax1.set_xlabel("Tiempo [s]")  # Nombre del eje X
+    ax1.set_ylabel("Peso relativo")  # Nombre del eje Y
+    ax1.set_ylim(-0.05, 1.1)  # Deja ver los valles que bajan a 0
+    ax1.grid(True, alpha=0.3)  # Cuadrícula suave
+    ax1.legend(fontsize=8, loc="lower right")  # Leyenda
+
+    x_pos = np.arange(len(filas))  # Una posición por H
+    ancho = 0.8 / len(snrs_db)  # Ancho de cada barra
+    for j, snr in enumerate(snrs_db):  # Derecha: barras de exactitud, una serie por SNR
+        ax2.bar(x_pos + (j - (len(snrs_db) - 1) / 2) * ancho, [100 * f[f"exactitud_{snr:+.0f}"] for f in filas],
+                width=ancho, label=f"exactitud SNR {snr:+.0f} dB")
+    ax2.set_xticks(x_pos, [f"H = {f['H']}\n{f['consulta_ms']:.1f} ms/consulta" for f in filas])  # H y su tiempo
+    ax2.set_ylabel("Exactitud [%]")  # Nombre del eje Y
+    ax2.set_ylim(0, 105)  # De 0 a 100 %
+    ax2.set_title(f"Reconocedor completo con N = {N} (fragmentos de {duracion_fragmento:.0f} s)")  # Título
+    ax2.grid(True, axis="y", alpha=0.3)  # Cuadrícula horizontal suave
+    ax2.legend(fontsize=8, loc="lower left")  # Leyenda
+    _guardar(carpeta_salida / "caso_b2_comparacion_paso.png")  # Guarda la figura
+    return filas  # Devuelve la tabla
 
 
 def senal_prueba_constelacion(  # "Canción" más parecida a música: tres voces de notas a la vez
@@ -910,7 +1008,7 @@ def senal_prueba_constelacion(  # "Canción" más parecida a música: tres voces
 
 
 def barrido_constelacion(  # Prueba varias vecindades y umbrales: cuántos picos salen y cuántos resisten el ruido
-    vecindades: tuple[tuple[int, int], ...] = ((11, 5), (21, 9), (41, 17)),  # (casilleros, tramos) a probar
+    vecindades: tuple[tuple[int, int], ...] = ((11, 3), (21, 5), (41, 9)),  # (casilleros, tramos) ≈ (59 Hz x 0,28 s), (113 x 0,46), (221 x 0,84)
     umbrales_db: tuple[float, ...] = (10.0, 15.0, 20.0),  # Umbrales sobre la mediana a probar [dB]
     snrs_db: tuple[float, ...] = (10.0, 0.0, -5.0),  # Niveles de ruido (los de la evaluación del caso) [dB]
     semillas: tuple[int, ...] = (0, 1, 2),  # Distintos ruidos por SNR: los resultados se promedian
@@ -1001,8 +1099,8 @@ def graficar_constelacion(  # Dibuja los picos encima del espectrograma, sin rui
 
 def barrido_hashes(  # Prueba varios F, zonas y cuantizaciones: cuántos hashes, cuántos resisten y cuán únicos son
     fan_outs: tuple[int, ...] = (3, 5, 10),  # Valores de F a probar
-    dt_maxs: tuple[int, ...] = (16, 32, 63),  # Fines de zona objetivo a probar [tramos]
-    q_ts: tuple[int, ...] = (1, 2, 4, 8),  # Cuantizaciones de Δt a probar (con F y zona elegidos)
+    dt_maxs: tuple[int, ...] = (8, 16, 32),  # Fines de zona objetivo a probar [tramos] ≈ 0,7, 1,5 y 3 s
+    q_ts: tuple[int, ...] = (1, 2, 4),  # Cuantizaciones de Δt a probar (con F y zona elegidos) ≈ 93, 186 y 372 ms
     snrs_db: tuple[float, ...] = (0.0, -5.0),  # Niveles de ruido [dB]
     semillas: tuple[int, ...] = (0, 1, 2),  # Distintos ruidos por SNR: los resultados se promedian
     n_canciones: int = 30,  # Canciones sintéticas para medir colisiones y tamaño del índice
@@ -1241,6 +1339,7 @@ def main() -> None:  # Corre las figuras del caso B
     graficar_filtro_antialiasing(carpeta_salida=carpeta_salida)  # Justificación de fc y n_coef
     demo_antialiasing(carpeta_salida=carpeta_salida)  # Qué pasa si se omite el filtro
     comparar_parametros_espectrograma(carpeta_salida=carpeta_salida)  # Justificación de N y H
+    comparar_paso_espectrograma(carpeta_salida=carpeta_salida)  # Justificación del paso H (50 % de traslape)
     graficar_espectrograma(carpeta_salida=carpeta_salida)  # Espectrograma con los parámetros elegidos
     barrido_constelacion(carpeta_salida=carpeta_salida)  # Justificación de vecindad y umbral
     graficar_constelacion(carpeta_salida=carpeta_salida)  # Constelación sobre el espectrograma
