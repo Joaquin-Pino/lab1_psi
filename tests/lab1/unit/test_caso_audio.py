@@ -1,3 +1,5 @@
+import re
+
 import numpy as np
 import pytest
 
@@ -469,3 +471,118 @@ def test_resumen_evaluacion_a_mano():
     assert c["n"] == 4 and c["exactitud"] == 0.5 and c["no_encontrado"] == 0.25
     assert c["error_media_s"] == pytest.approx(0.02) and c["error_max_s"] == pytest.approx(0.03)
     assert c["tiempo_ms"] == pytest.approx(10.0)
+
+
+# ---------------------------- B-9: justificación de parámetros ----------------------------
+
+
+@pytest.fixture
+def sin_pantalla(monkeypatch):
+    """Evita que las figuras se abran en una ventana si hay pantalla (solo se guardan)."""
+    monkeypatch.setattr(caso_audio.plt, "show", lambda *a, **k: None)
+
+
+def test_picos_que_reaparecen_pico_por_pico():
+    a = np.array([[5, 100], [10, 200], [20, 300]])
+    b = np.array([[6, 101], [20, 303]])  # el primero a ±1, el tercero corrido 3 casilleros
+    np.testing.assert_array_equal(caso_audio.picos_que_reaparecen(a, b), [True, False, False])
+    np.testing.assert_array_equal(caso_audio.picos_que_reaparecen(a, b, tolerancia=(0, 3)), [False, False, True])
+    assert caso_audio.picos_que_reaparecen(a, np.empty((0, 2))).tolist() == [False] * 3
+    assert caso_audio.picos_que_reaparecen(np.empty((0, 2)), b).size == 0
+    assert caso_audio.repetibilidad(a, b) == pytest.approx(1 / 3)
+
+
+def test_piso_de_ruido_y_ganancia_por_casillero_coinciden_con_lo_medido():
+    fs, N = FS_DEST, caso_audio.N_VENTANA
+    sigma2 = 0.01
+    ruido = np.random.default_rng(0).normal(scale=np.sqrt(sigma2), size=30 * fs)
+    _, _, S = caso_audio.espectrograma(ruido, fs)
+    medido = 10 * np.log10(np.mean(S[5:-5] ** 2))  # sin los casilleros de DC y Nyquist
+    assert medido == pytest.approx(caso_audio.piso_ruido_db(sigma2), abs=0.2)
+    # ENBW de Hann = 1,5 casilleros: ganancia = 10·log10(N / 3)
+    assert caso_audio.ganancia_por_casillero_db() == pytest.approx(10 * np.log10(N / 3), abs=0.01)
+    assert caso_audio.ganancia_por_casillero_db(ventana="rect") == pytest.approx(10 * np.log10(N / 2))
+    # Un tono en un casillero: SNR local = SNR del tono + ganancia
+    k = 200
+    tono = np.cos(2 * np.pi * k * fs / N * np.arange(30 * fs) / fs)  # potencia 1/2
+    _, _, S_tono = caso_audio.espectrograma(tono, fs)
+    snr_local = 20 * np.log10(np.median(S_tono[k, 1:-1])) - caso_audio.piso_ruido_db(sigma2)
+    assert snr_local == pytest.approx(10 * np.log10(0.5 / sigma2) + caso_audio.ganancia_por_casillero_db(), abs=0.1)
+
+
+def test_espectro_promedio_mide_donde_esta_la_energia(tmp_path, sin_pantalla):
+    def tono(f, fs):
+        return np.sin(2 * np.pi * f * np.arange(3 * fs) / fs)
+
+    senales = [("grave", tono(1000, 44100), 44100), ("agudo", tono(8000, 44100), 44100),
+               ("otra_fs", np.column_stack([tono(1000, 22050)] * 2), 22050)]  # estéreo y a otra tasa
+    r = caso_audio.espectro_promedio_canciones(senales, carpeta_salida=tmp_path)
+    assert r["n_canciones"] == 3
+    assert r["bajo_paso"] == pytest.approx(2 / 3, abs=0.01)  # 2 de 3 canciones pesan bajo 4410 Hz
+    assert r["bajo_nyquist"] == pytest.approx(2 / 3, abs=0.01)
+    assert r["sobre_nyquist_db"] == pytest.approx(10 * np.log10(1 / 3), abs=0.1)
+    assert r["en_banda"] == pytest.approx(2 / 3, abs=0.01)
+    assert r["f90"] == pytest.approx(8000, abs=20) and r["f99"] == pytest.approx(8000, abs=20)
+    assert (tmp_path / "caso_b1_espectro_promedio.png").exists()
+    with pytest.raises(ValueError):
+        caso_audio.espectro_promedio_canciones([("silencio", np.zeros(44100), 44100)], carpeta_salida=tmp_path)
+
+
+def test_senales_originales_lee_archivos_o_genera_sinteticas(tmp_path, monkeypatch):
+    sintetica = {"canciones": ["a", "b", "c"], "duracion_sintetica": 2.0}
+    senales = caso_audio.senales_originales(sintetica, n_max=2)
+    assert [(n, fs) for n, _, fs in senales] == [("sintetica_00", 44100), ("sintetica_01", 44100)]
+    assert senales[0][1].shape == (2 * 44100,)
+    rutas = []
+    for i in range(3):
+        ruta = tmp_path / f"c{i}.wav"
+        _escribir_wav(ruta, 0.5 * np.ones(22050), 22050)
+        rutas.append(str(ruta))
+    senales = caso_audio.senales_originales({"rutas": rutas}, n_max=2)
+    assert len(senales) == 2 and all(fs == 22050 and x.shape == (22050, 1) for _, x, fs in senales)
+
+
+def test_comparar_ventanas_hann_fuga_menos_y_ve_tonos_mas_debiles(tmp_path, sin_pantalla):
+    r = caso_audio.comparar_ventanas_espectrograma(snrs_db=(0.0,), semillas=(0,), carpeta_salida=tmp_path)
+    assert set(r) == {"rect", "hann", "hamming"}
+    df = FS_DEST / caso_audio.N_VENTANA
+    assert r["rect"]["ancho_hz"] == pytest.approx(df)  # rect: lóbulo más angosto
+    assert r["hann"]["ancho_hz"] == pytest.approx(2 * df)  # Hann: el doble de ancho
+    assert r["hann"]["fuga_db"] < r["hamming"]["fuga_db"] < r["rect"]["fuga_db"] < -30
+    assert r["hann"]["nivel_min_db"] < r["rect"]["nivel_min_db"]  # Hann detecta tonos más débiles
+    assert r["rect"]["nivel_min_db"] >= r["rect"]["fuga_db"]  # bajo su propia fuga, rect no ve el tono débil
+    assert all(0 <= f["rep_+0"] <= 1 for f in r.values())
+    assert (tmp_path / "caso_b2_ventanas.png").exists()
+
+
+def test_supervivencia_por_intensidad_los_picos_fuertes_resisten_mas(tmp_path, sin_pantalla):
+    r = caso_audio.supervivencia_por_intensidad(snrs_db=(10.0, -5.0), semillas=(0, 1), carpeta_salida=tmp_path)
+    assert r["n_picos"] > 20 and r["ganancia_db"] == pytest.approx(caso_audio.ganancia_por_casillero_db())
+    alta, baja = r["por_snr"][10.0], r["por_snr"][-5.0]
+    assert baja["piso_db"] == pytest.approx(alta["piso_db"] + 15.0)  # 15 dB más de ruido sube el piso 15 dB
+    assert alta["total"] >= baja["total"]
+    for res in (alta, baja):
+        assert res["cuartiles"][3] > res["cuartiles"][0]  # el cuartil fuerte sobrevive más que el débil
+        assert sum(res["snr_local_n"]) == r["n_picos"]
+        assert res["snr_local_supervivencia"][-1] >= res["snr_local_supervivencia"][0]
+    assert (tmp_path / "caso_b3_supervivencia_intensidad.png").exists()
+
+
+def test_tabla_parametros_sin_resultados_y_con_resultados(tmp_path):
+    filas = caso_audio.tabla_parametros({}, carpeta_salida=tmp_path / "vacia")
+    texto = (tmp_path / "vacia" / "tabla_parametros.md").read_text(encoding="utf-8")
+    lineas = texto.strip().splitlines()
+    assert len(lineas) == 2 + len(filas) == 13
+    for linea in lineas:  # 4 columnas: 5 "|" sin escapar por línea
+        assert linea.replace("\\|", "").count("|") == 5
+    assert "s/d" in texto and re.search(r"\bnan\b", texto) is None
+    assert f"{caso_audio.FS_OBJETIVO} Hz" in texto and f"F = {caso_audio.FAN_OUT}" in texto
+
+    resultados = {
+        "espectro": {"n_canciones": 40, "bajo_paso": 0.97, "bajo_nyquist": 0.987, "sobre_nyquist_db": -19.0,
+                     "en_banda": 0.6, "f90": 2000.0, "f95": 3000.0, "f99": 5000.0},
+        "constelacion": [{"vecindad_f": caso_audio.VECINDAD[0], "vecindad_t": caso_audio.VECINDAD[1],
+                          "umbral_db": caso_audio.UMBRAL_DB, "picos_por_s": 6.5, "rep_-5": 0.85, "precision_peor": 0.93}],
+    }
+    texto = "\n".join(f["argumento"] for f in caso_audio.tabla_parametros(resultados, carpeta_salida=tmp_path))
+    assert "En 40 canciones, 99 % de la energía" in texto and "6.5 picos/s" in texto and "85 %" in texto
