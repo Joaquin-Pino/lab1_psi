@@ -250,18 +250,27 @@ def repetibilidad(  # Qué fracción de los picos de "a" vuelve a aparecer en "b
     tolerancia: tuple[int, int] = (1, 1),  # Cuántos (tramos, casilleros) de diferencia se aceptan
 ) -> float:  # Devuelve una fracción entre 0 y 1
     """Fracción de picos de a que tienen un pico de b a lo más a ``tolerancia`` (tramos, casilleros)."""
-    picos_a, picos_b = np.asarray(picos_a), np.asarray(picos_b)  # Convierte las entradas en arreglos
-    if picos_a.size == 0:  # Si no hay picos de referencia, no hay nada que repetir y devuelve 0
-        return 0.0
-    if picos_b.size == 0:  # Si b no tiene picos, ninguno se repite y devuelve 0
-        return 0.0
+    reaparece = picos_que_reaparecen(picos_a, picos_b, tolerancia)  # Un True/False por cada pico de a
+    return float(np.mean(reaparece)) if reaparece.size else 0.0  # Si a no tiene picos, devuelve 0
+
+
+def picos_que_reaparecen(  # Pico por pico: cuáles de "a" vuelven a aparecer en "b"
+    picos_a: NDArray[np.int64],  # Picos de referencia (tramo, casillero)
+    picos_b: NDArray[np.int64],  # Picos a comparar
+    tolerancia: tuple[int, int] = (1, 1),  # Cuántos (tramos, casilleros) de diferencia se aceptan
+) -> NDArray[np.bool_]:  # Devuelve un arreglo de largo len(picos_a)
+    """True en la posición i si el pico i de a tiene un pico de b a lo más a ``tolerancia`` (tramos, casilleros)."""
+    picos_a = np.asarray(picos_a, dtype=np.int64).reshape(-1, 2)  # Convierte las entradas en arreglos (n, 2)
+    picos_b = np.asarray(picos_b, dtype=np.int64).reshape(-1, 2)
+    if picos_a.shape[0] == 0 or picos_b.shape[0] == 0:  # Sin picos en a no hay nada que revisar; sin picos en b, ninguno reaparece
+        return np.zeros(picos_a.shape[0], dtype=bool)
     n_m = int(max(picos_a[:, 0].max(), picos_b[:, 0].max())) + 1  # Tramos necesarios para el mapa
     n_k = int(max(picos_a[:, 1].max(), picos_b[:, 1].max())) + 1  # Casilleros necesarios para el mapa
     mapa_b = np.zeros((n_m, n_k), dtype=bool)  # Mapa (tramo, casillero) con los picos de b
     mapa_b[picos_b[:, 0], picos_b[:, 1]] = True  # Marca cada pico de b
     tamano = (2 * tolerancia[0] + 1, 2 * tolerancia[1] + 1)  # Ventana de tolerancia alrededor de cada pico
     cerca_de_b = maximum_filter(mapa_b, size=tamano, mode="constant", cval=False)  # "Engorda" los picos de b
-    return float(np.mean(cerca_de_b[picos_a[:, 0], picos_a[:, 1]]))  # Fracción de picos de a que caen cerca de b
+    return cerca_de_b[picos_a[:, 0], picos_a[:, 1]]  # True si el pico de a cae cerca de algún pico de b
 
 
 # ============CASO B4: huellas (hashes de pares ancla-objetivo)============
@@ -1333,22 +1342,442 @@ def evaluacion_caso(  # Corre la evaluación completa: consultas, tabla y figura
     return celdas  # Devuelve la tabla
 
 
+# ============B-9: justificación de parámetros (tabla parámetro → valor → experimento)============
+
+FS_ORIGEN_TIPICO = 44100  # Tasa de muestreo de la música (FMA y CD) [Hz]: de aquí se baja a FS_OBJETIVO
+
+
+def senales_originales(  # Canciones tal como vienen en el archivo (sin preprocesar), para mirar todo su espectro
+    base: dict,  # Base indexada (de ahí salen las rutas)
+    n_max: int = 20,  # Máximo de canciones a leer
+) -> list[tuple[str, NDArray[np.float64], int]]:  # Devuelve una lista de (nombre, señal, tasa de muestreo)
+    """
+    Si la base viene de archivos, lee hasta ``n_max`` de ellos (elegidos con semilla fija) a su tasa original.
+    Si es sintética, genera las mismas canciones a 44 100 Hz y avisa: su espectro no dice nada de la
+    música real (las notas se sortean entre 300 y 3000 Hz), solo sirve para que el código corra.
+    """
+    rutas = base.get("rutas")  # Rutas de los archivos (solo en bases reales)
+    if rutas:  # Si hay archivos, los lee
+        elegidas = seleccionar_canciones(rutas, n_max) if len(rutas) > n_max else list(rutas)  # Siempre las mismas
+        return [(Path(r).name, *leer_audio(r)) for r in elegidas]  # (nombre, x, fs) de cada una
+    print("\n[Aviso] Base sintética: el espectro promedio NO representa música real (solo prueba el código).")
+    duracion = base.get("duracion_sintetica", 30.0)  # Duración de las canciones sintéticas [s]
+    n = min(n_max, len(base["canciones"]))  # Cuántas generar
+    return [(f"sintetica_{i:02d}", senal_prueba_constelacion(duracion, fs=FS_ORIGEN_TIPICO, semilla=i), FS_ORIGEN_TIPICO)
+            for i in range(n)]  # Las mismas canciones de la base, pero a 44 100 Hz
+
+
+def espectro_promedio_canciones(  # Dónde está la energía de la música: justifica fs = 11 025 Hz y el corte del anti-aliasing
+    senales: Iterable[tuple[str, NDArray[np.float64], int]],  # (nombre, señal, fs) a su tasa ORIGINAL
+    resolucion_hz: float = 10.0,  # Paso de la grilla común de frecuencias [Hz]
+    fs_destino: int = FS_OBJETIVO,  # Tasa a la que se baja [Hz]
+    carpeta_salida: Path = Path("out"),  # Carpeta donde se guarda la figura
+) -> dict[str, float]:  # Devuelve las fracciones de energía para la tabla
+    """
+    Espectro de potencia promedio de varias canciones y su energía acumulada E(f).
+
+    Por canción: mono -> espectrograma (Hann, N = potencia de 2 con fs/N <= resolucion_hz, H = N/2) ->
+    potencia media por casillero P(f) = promedio en el tiempo de S² -> se normaliza para que sume 1
+    (cada canción pesa lo mismo). E(f) = suma de P hasta f, llevada a una grilla común e interpolada
+    (sirve aunque las canciones tengan distinta fs); luego se promedia entre canciones.
+
+    Mide qué fracción de la energía queda bajo la banda de paso del anti-aliasing (0,8 · fs_destino / 2),
+    bajo la nueva Nyquist (fs_destino / 2) y dentro de BANDA_UTIL, y en qué frecuencia se junta el
+    90, 95 y 99 % de la energía. La energía sobre fs_destino / 2 es la que el diezmado plegaría sin filtro.
+    """
+    acumuladas, maximos, nombres = [], [], []  # E(f) de cada canción, su Nyquist y su nombre
+    for nombre, x, fs in senales:  # Repite para cada canción
+        N = 1 << math.ceil(math.log2(fs / resolucion_hz))  # Tramo con resolución fs/N <= resolucion_hz
+        _, freqs, S = espectrograma(a_mono(x), fs, N=N, H=N // 2)  # Espectrograma a la tasa original
+        P = np.mean(S**2, axis=1)  # Potencia media de cada casillero (promedio en el tiempo)
+        if P.sum() <= 0:  # Si la canción es silencio, no aporta
+            continue
+        acumuladas.append((freqs, np.cumsum(P) / P.sum()))  # Energía acumulada de 0 a 1
+        maximos.append(fs / 2.0)  # Hasta dónde llega su espectro
+        nombres.append(nombre)
+    if not acumuladas:  # Sin canciones no hay nada que promediar
+        raise ValueError("No hay canciones (o todas son silencio) para el espectro promedio.")
+
+    f_comun = np.arange(0.0, min(maximos) + resolucion_hz / 2, resolucion_hz)  # Grilla común hasta la menor Nyquist
+    E = np.mean([np.interp(f_comun, fr, ea) for fr, ea in acumuladas], axis=0)  # Energía acumulada promedio
+    densidad = np.diff(E, prepend=0.0)  # Energía en cada paso de la grilla (espectro promedio)
+    densidad_db = 10.0 * np.log10(np.maximum(densidad / densidad.max(), 1e-12))  # En dB, 0 dB = el máximo
+
+    nyquist_destino = fs_destino / 2.0  # Desde aquí el diezmado plegaría (aliasing)
+    f_paso = FRACCION_PASO * nyquist_destino  # Fin de la banda de paso del anti-aliasing
+
+    def bajo(f):  # Fracción de la energía bajo f [Hz]
+        return float(np.interp(f, f_comun, E))
+
+    resultado = {
+        "n_canciones": len(acumuladas),
+        "bajo_paso": bajo(f_paso),  # Lo que el filtro deja pasar intacto
+        "bajo_nyquist": bajo(nyquist_destino),  # Lo que cabe a fs_destino
+        "sobre_nyquist_db": 10.0 * math.log10(max(1.0 - bajo(nyquist_destino), 1e-12)),  # Lo que se plegaría, en dB
+        "en_banda": bajo(BANDA_UTIL[1]) - bajo(BANDA_UTIL[0]),  # Dentro de la banda donde se buscan picos
+        **{f"f{q}": float(f_comun[min(np.searchsorted(E, q / 100), f_comun.size - 1)]) for q in (90, 95, 99)},
+    }
+    print(f"\n=== Espectro promedio de {len(acumuladas)} canciones (energía acumulada) ===")
+    print(f"Energía bajo {f_paso:.0f} Hz (banda de paso): {resultado['bajo_paso']:.1%} | "
+          f"bajo {nyquist_destino:.0f} Hz (nueva Nyquist): {resultado['bajo_nyquist']:.1%} | "
+          f"en {BANDA_UTIL[0]:.0f}-{BANDA_UTIL[1]:.0f} Hz: {resultado['en_banda']:.1%}")
+    print(f"90 / 95 / 99 % de la energía bajo: {resultado['f90']:.0f} / {resultado['f95']:.0f} / {resultado['f99']:.0f} Hz"
+          f" | energía que se plegaría sin filtro: {resultado['sobre_nyquist_db']:.1f} dB")
+
+    _, (ax1, ax2) = plt.subplots(2, 1, figsize=(9, 6.5), sharex=True)  # Arriba espectro, abajo energía acumulada
+    ax1.plot(f_comun, densidad_db, lw=0.8)  # Espectro promedio
+    ax1.set_ylim(max(densidad_db.min(), -100), 3)  # Solo los 100 dB de arriba
+    ax1.set_ylabel("Potencia relativa [dB]")
+    ax1.set_title(f"Espectro promedio de {len(acumuladas)} canciones")
+    ax2.plot(f_comun, 100 * E)  # Energía acumulada
+    ax2.set_ylabel("Energía acumulada [%]")
+    ax2.set_xlabel("Frecuencia [Hz]")
+    ax2.set_ylim(0, 101)
+    for ax in (ax1, ax2):  # Mismas referencias en ambos gráficos
+        ax.axvspan(*BANDA_UTIL, color="tab:green", alpha=0.12, label=f"banda de picos {BANDA_UTIL[0]:.0f}-{BANDA_UTIL[1]:.0f} Hz")
+        ax.axvline(f_paso, color="tab:orange", ls="--", label=f"fin banda de paso {f_paso:.0f} Hz")
+        ax.axvline(nyquist_destino, color="tab:red", ls="--", label=f"Nyquist a {fs_destino} Hz = {nyquist_destino:.0f} Hz")
+        ax.grid(True, alpha=0.3)
+    ax2.legend(loc="lower right", fontsize=8)
+    _guardar(carpeta_salida / "caso_b1_espectro_promedio.png")  # Guarda la figura
+    return resultado  # Devuelve los números
+
+
+def comparar_ventanas_espectrograma(  # Rect, Hann o Hamming en el espectrograma: fuga espectral y robustez al ruido
+    niveles_db: tuple[float, ...] = (-20.0, -40.0, -60.0, -80.0, -100.0),  # Niveles del tono débil [dB bajo el fuerte]
+    distancia_hz: float = 300.0,  # Separación entre el tono fuerte y el débil [Hz] (fuera de la vecindad de 110 Hz)
+    snrs_db: tuple[float, ...] = (10.0, 0.0, -5.0),  # Niveles de ruido para la repetibilidad [dB]
+    semillas: tuple[int, ...] = (0, 1, 2),  # Distintos ruidos por SNR: se promedian
+    fs: int = FS_OBJETIVO,  # Tasa de muestreo [Hz]
+    carpeta_salida: Path = Path("out"),  # Carpeta donde se guarda la figura
+) -> dict[str, dict[str, float]]:  # Devuelve, por ventana, sus números
+    """
+    1. Fuga: un tono fuerte entre dos casilleros (el peor caso, f1 = 1000 Hz + Δf/2) y uno débil a
+       ``distancia_hz``. Se mide el ancho del lóbulo principal (casilleros sobre la mitad del máximo, en Hz),
+       cuánto "fuga" el tono fuerte hasta el débil (dB bajo su pico) y el tono débil más bajo que todavía
+       sale como pico de la constelación (rango dinámico útil).
+    2. Robustez: repetibilidad de la constelación de ``senal_prueba_constelacion`` con ruido, por ventana.
+    """
+    N = N_VENTANA  # Largo del tramo
+    df = fs / N  # Separación entre casilleros [Hz]
+    f1 = 1000.0 + df / 2  # Tono fuerte justo entre dos casilleros: la fuga es la máxima posible
+    f2 = f1 + distancia_hz  # Tono débil
+    t = np.arange(5 * fs) / fs  # 5 s de señal
+    fuerte = np.sin(2 * np.pi * f1 * t)  # Tono fuerte (amplitud 1)
+    debil = np.sin(2 * np.pi * f2 * t)  # Tono débil (se escala con cada nivel)
+    cancion = senal_prueba_constelacion(20.0, fs=fs)  # Para la repetibilidad con ruido
+
+    resultados, cortes = {}, {}  # Números por ventana y un tramo del espectro para graficar
+    for ventana in VENTANAS_STFT:  # rect, hann, hamming
+        _, freqs, S = espectrograma(fuerte, fs, ventana=ventana)  # Solo el tono fuerte
+        corte = S[:, S.shape[1] // 2]  # Un tramo del medio (lejos de los bordes)
+        k1, k2 = int(np.argmax(corte)), int(np.argmin(np.abs(freqs - f2)))  # Casillero del pico y del tono débil
+        lobulo = np.flatnonzero(corte >= corte[k1] / 2)  # Casilleros sobre la mitad del pico (-6 dB)
+        lobulo = lobulo[np.abs(lobulo - k1) <= 8]  # Solo el lóbulo principal (no lóbulos laterales lejanos)
+        fila = {
+            "ancho_hz": float(lobulo.size * df),  # Ancho del lóbulo principal a -6 dB [Hz]
+            "fuga_db": float(20 * np.log10(max(corte[k2], 1e-15) / corte[k1])),  # Fuga en f2, bajo el pico [dB]
+            "nivel_min_db": float("nan"),  # Tono débil más bajo detectado (se llena abajo)
+        }
+        for nivel in sorted(niveles_db, reverse=True):  # De más fuerte a más débil: se detiene en el primero que no sale
+            _, fr, S2 = espectrograma(fuerte + 10 ** (nivel / 20) * debil, fs, ventana=ventana)
+            picos = constelacion(S2, fr)  # Constelación con los parámetros elegidos
+            if not np.any(np.abs(picos[:, 1] - k2) <= 1):  # Si el tono débil no es pico, se detiene
+                break
+            fila["nivel_min_db"] = float(nivel)  # Hasta aquí se detecta
+        _, fr, S_limpio = espectrograma(cancion, fs, ventana=ventana)  # Canción sintética limpia
+        picos_limpios = constelacion(S_limpio, fr)
+        fila["picos_por_s"] = picos_limpios.shape[0] / (cancion.shape[0] / fs)
+        for snr in snrs_db:  # Repetibilidad con ruido, promediada sobre varios ruidos
+            fila[f"rep_{snr:+.0f}"] = float(np.mean([
+                repetibilidad(picos_limpios, constelacion(espectrograma(agregar_ruido(cancion, snr, s), fs, ventana=ventana)[2], fr))
+                for s in semillas]))
+        resultados[ventana], cortes[ventana] = fila, (freqs, corte / corte[k1])
+
+    print(f"\n=== Ventana del espectrograma (N = {N}): fuga espectral y robustez ===")
+    reps_txt = " | ".join(f"rep {s:+.0f} dB" for s in snrs_db)
+    print(f"{'ventana':>8} | {'lóbulo -6 dB':>12} | {f'fuga a {distancia_hz:.0f} Hz':>15} | {'tono débil mín.':>15} | {reps_txt}")
+    for ventana, f in resultados.items():
+        reps = " | ".join(f"{f[f'rep_{s:+.0f}']:10.0%}" for s in snrs_db)
+        print(f"{ventana:>8} | {f['ancho_hz']:9.1f} Hz | {f['fuga_db']:12.0f} dB | {f['nivel_min_db']:12.0f} dB | {reps}")
+
+    _, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 4.5))  # Izquierda: fuga; derecha: repetibilidad
+    for ventana, (fr, c) in cortes.items():  # Un tramo del espectrograma del tono fuerte por ventana
+        ax1.plot(fr, 20 * np.log10(np.maximum(c, 1e-15)), label=ventana, lw=0.9)
+    ax1.axvline(f2, color="k", ls=":", label=f"tono débil ({distancia_hz:.0f} Hz más arriba)")
+    ax1.set_xlim(f1 - 2 * distancia_hz, f1 + 3 * distancia_hz)
+    ax1.set_ylim(-160, 5)
+    ax1.set_xlabel("Frecuencia [Hz]")
+    ax1.set_ylabel("Magnitud relativa al pico [dB]")
+    ax1.set_title(f"Fuga de un tono de {f1:.1f} Hz (entre casilleros)")
+    ax1.legend(fontsize=8)
+    ax1.grid(True, alpha=0.3)
+    x_pos, ancho = np.arange(len(snrs_db)), 0.8 / len(resultados)  # Barras agrupadas por SNR
+    for j, (ventana, f) in enumerate(resultados.items()):
+        ax2.bar(x_pos + (j - (len(resultados) - 1) / 2) * ancho, [100 * f[f"rep_{s:+.0f}"] for s in snrs_db],
+                ancho, label=ventana)
+    ax2.set_xticks(x_pos, [f"SNR {s:+.0f} dB" for s in snrs_db])
+    ax2.set_ylim(0, 100)
+    ax2.set_ylabel("Picos que reaparecen con ruido [%]")
+    ax2.set_title("Repetibilidad de la constelación (canción sintética)")
+    ax2.legend(fontsize=8)
+    ax2.grid(True, axis="y", alpha=0.3)
+    _guardar(carpeta_salida / "caso_b2_ventanas.png")  # Guarda la figura
+    return resultados  # Devuelve los números por ventana
+
+
+def ganancia_por_casillero_db(N: int = N_VENTANA, ventana: str = "hann") -> float:  # Cuánto mejora la SNR en un casillero
+    """
+    Un tono de amplitud A da |S| ≈ A en su casillero; ruido blanco de varianza σ² da E[S²] = 4σ² Σw² / (Σw)².
+    Así, SNR del casillero = (A²/2σ²) · N / (2·ENBW), con ENBW = N Σw² / (Σw)² (1,5 casilleros para Hann).
+    Retorna 10·log10(N / (2·ENBW)) [dB]: lo que gana un tono frente al ruido al pasar al espectrograma.
+    """
+    w = VENTANAS_STFT[ventana](N)  # Ventana
+    enbw = N * np.sum(w**2) / np.sum(w) ** 2  # Ancho de banda equivalente de ruido [casilleros]
+    return float(10 * np.log10(N / (2 * enbw)))  # Ganancia [dB]
+
+
+def piso_ruido_db(potencia_ruido: float, N: int = N_VENTANA, ventana: str = "hann") -> float:  # Nivel del ruido en S
+    """Nivel medio del ruido blanco de varianza ``potencia_ruido`` en el espectrograma: 10·log10(4σ² Σw² / (Σw)²) [dB]."""
+    w = VENTANAS_STFT[ventana](N)  # Ventana
+    return float(10 * np.log10(4 * potencia_ruido * np.sum(w**2) / np.sum(w) ** 2))  # Misma escala que 20·log10(S)
+
+
+def supervivencia_por_intensidad(  # Por qué el ruido blanco afecta menos a los picos fuertes
+    x: NDArray[np.float64] | None = None,  # Señal limpia (por defecto, la canción sintética de 20 s)
+    snrs_db: tuple[float, ...] = (10.0, 0.0, -5.0),  # Niveles de ruido [dB]
+    semillas: tuple[int, ...] = (0, 1, 2, 3, 4),  # Distintos ruidos por SNR: se promedian
+    ancho_grupo_db: float = 5.0,  # Ancho de los grupos de SNR local [dB]
+    fs: int = FS_OBJETIVO,  # Tasa de muestreo [Hz]
+    carpeta_salida: Path = Path("out"),  # Carpeta donde se guarda la figura
+) -> dict:  # Devuelve los números para la tabla
+    """
+    La SNR del enunciado es de banda ancha: compara la potencia de TODA la señal con la de TODO el ruido.
+    Pero el ruido blanco se reparte parejo en los ~1025 casilleros, mientras un tono se concentra en
+    unos pocos. Cada pico (k, m) tiene entonces su propia SNR local = 20·log10 S[k, m] − piso del ruido
+    (``piso_ruido_db``), y la huella solo usa máximos locales: los más fuertes.
+
+    Mide, para cada pico de la señal limpia, en qué fracción de los ruidos reaparece (±1 tramo, ±1 casillero),
+    y lo agrupa (a) por SNR local y (b) por cuartil de intensidad (Q1 = el 25 % más débil).
+    """
+    x = senal_prueba_constelacion(20.0, fs=fs) if x is None else np.asarray(x, dtype=float)  # Señal de prueba
+    _, freqs, S = espectrograma(x, fs)  # Espectrograma limpio
+    picos = constelacion(S, freqs)  # Picos limpios
+    if picos.shape[0] < 4:  # Con tan pocos picos no hay cuartiles
+        raise ValueError("La señal tiene muy pocos picos para agruparlos.")
+    nivel_db = 20 * np.log10(S[picos[:, 1], picos[:, 0]])  # Intensidad de cada pico [dB]
+    cortes_q = np.quantile(nivel_db, [0.25, 0.5, 0.75])  # Límites de los cuartiles
+    cuartil = np.searchsorted(cortes_q, nivel_db, side="right")  # 0 = Q1 (débil) ... 3 = Q4 (fuerte)
+    potencia = float(np.mean(x**2))  # Potencia de la señal (la misma que usa agregar_ruido)
+
+    resultado = {"ganancia_db": ganancia_por_casillero_db(), "n_picos": int(picos.shape[0]), "por_snr": {}}
+    for snr in snrs_db:  # Repite para cada nivel de ruido
+        sobrevive = np.mean([  # Fracción de ruidos en que reaparece cada pico
+            picos_que_reaparecen(picos, constelacion(espectrograma(agregar_ruido(x, snr, s), fs)[2], freqs))
+            for s in semillas], axis=0)
+        piso = piso_ruido_db(potencia / 10 ** (snr / 10))  # Nivel del ruido en el espectrograma [dB]
+        local = nivel_db - piso  # SNR local de cada pico [dB]
+        bordes = np.arange(np.floor(local.min() / ancho_grupo_db), np.ceil(local.max() / ancho_grupo_db) + 1) * ancho_grupo_db
+        grupo = np.clip(np.digitize(local, bordes) - 1, 0, bordes.size - 2)  # Grupo de SNR local de cada pico
+        usados = np.unique(grupo)  # Solo grupos con picos
+        resultado["por_snr"][snr] = {
+            "piso_db": piso,
+            "total": float(np.mean(sobrevive)),
+            "cuartiles": [float(np.mean(sobrevive[cuartil == q])) for q in range(4)],
+            "snr_local_centros": [float(bordes[g] + ancho_grupo_db / 2) for g in usados],
+            "snr_local_supervivencia": [float(np.mean(sobrevive[grupo == g])) for g in usados],
+            "snr_local_n": [int(np.sum(grupo == g)) for g in usados],
+        }
+
+    print(f"\n=== Supervivencia de los picos según su intensidad ({resultado['n_picos']} picos; "
+          f"ganancia por casillero = {resultado['ganancia_db']:.1f} dB) ===")
+    print(f"{'SNR':>7} | {'piso ruido':>10} | {'total':>6} | {'Q1 débil':>8} | {'Q2':>5} | {'Q3':>5} | {'Q4 fuerte':>9}")
+    for snr, r in resultado["por_snr"].items():
+        q = r["cuartiles"]
+        print(f"{snr:+5.0f} dB | {r['piso_db']:7.1f} dB | {r['total']:6.0%} | {q[0]:8.0%} | {q[1]:5.0%} | {q[2]:5.0%} | {q[3]:9.0%}")
+
+    _, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 4.5))  # Izquierda: por SNR local; derecha: por cuartil
+    for snr, r in resultado["por_snr"].items():
+        ax1.plot(r["snr_local_centros"], [100 * v for v in r["snr_local_supervivencia"]], "o-", label=f"SNR {snr:+.0f} dB")
+    ax1.set_xlabel("SNR local del pico: nivel − piso del ruido [dB]")
+    ax1.set_ylabel("Picos que reaparecen [%]")
+    ax1.set_title("Supervivencia según la SNR local de cada pico")
+    ax1.set_ylim(0, 105)
+    ax1.legend(fontsize=8)
+    ax1.grid(True, alpha=0.3)
+    x_pos, ancho = np.arange(4), 0.8 / len(snrs_db)
+    for j, (snr, r) in enumerate(resultado["por_snr"].items()):
+        ax2.bar(x_pos + (j - (len(snrs_db) - 1) / 2) * ancho, [100 * v for v in r["cuartiles"]], ancho, label=f"SNR {snr:+.0f} dB")
+    ax2.set_xticks(x_pos, ["Q1 (débiles)", "Q2", "Q3", "Q4 (fuertes)"])
+    ax2.set_ylim(0, 105)
+    ax2.set_ylabel("Picos que reaparecen [%]")
+    ax2.set_title("Supervivencia por cuartil de intensidad")
+    ax2.legend(fontsize=8)
+    ax2.grid(True, axis="y", alpha=0.3)
+    _guardar(carpeta_salida / "caso_b3_supervivencia_intensidad.png")  # Guarda la figura
+    return resultado  # Devuelve los números
+
+
+def _fila_elegida(filas: list[dict] | None, **valores) -> dict | None:  # Busca en un barrido la fila de los valores elegidos
+    """Primera fila cuyos campos coinciden con ``valores``, o None si no hay barrido o no está."""
+    for f in filas or []:  # Si no hay barrido, no hay fila
+        if all(f.get(k) == v for k, v in valores.items()):
+            return f
+    return None
+
+
+def _num(v, formato: str = ".0f") -> str:  # Número → texto, o "s/d" (sin dato) si falta
+    return "s/d" if v is None or (isinstance(v, float) and math.isnan(v)) else format(v, formato)
+
+
+def _pct(v) -> str:  # Fracción → texto en %, o "s/d" si falta el dato
+    return "s/d" if _num(v) == "s/d" else f"{100 * v:.0f} %"
+
+
+def tabla_parametros(  # La tabla "parámetro → valor → argumento/experimento" del informe
+    resultados: dict,  # Lo que devolvió cada experimento (claves: ver abajo); lo que falte sale "s/d"
+    fs_origen: int = FS_ORIGEN_TIPICO,  # Tasa de la música de origen [Hz] (para el anti-aliasing)
+    carpeta_salida: Path = Path("out"),  # Carpeta donde se guarda la tabla
+) -> list[dict[str, str]]:  # Devuelve las filas (parámetro, valor, argumento, figura)
+    """
+    Arma la tabla con los valores ACTUALES de las constantes del módulo y los números medidos en cada
+    experimento, y la guarda en ``carpeta_salida/tabla_parametros.md`` (Markdown, lista para el informe).
+
+    Claves de ``resultados`` (todas opcionales): "espectro" (espectro_promedio_canciones), "paso"
+    (comparar_paso_espectrograma), "ventanas" (comparar_ventanas_espectrograma), "constelacion"
+    (barrido_constelacion), "hashes" (barrido_hashes), "supervivencia" (supervivencia_por_intensidad),
+    "confianza" (calibrar_confianza).
+    """
+    fs = FS_OBJETIVO  # Tasa de trabajo [Hz]
+    tramo_s = H_PASO / fs  # Duración de un paso [s]
+    esp = resultados.get("espectro") or {}  # Cada experimento puede faltar
+    ven = resultados.get("ventanas") or {}
+    sup = resultados.get("supervivencia") or {}
+    conf = resultados.get("confianza") or {}
+    paso = _fila_elegida(resultados.get("paso"), H=H_PASO) or {}
+    cons = _fila_elegida(resultados.get("constelacion"), vecindad_f=VECINDAD[0], vecindad_t=VECINDAD[1], umbral_db=UMBRAL_DB) or {}
+    hsh = _fila_elegida(resultados.get("hashes"), F=FAN_OUT, dt_max=DT_MAX, q_t=Q_T) or {}
+    paso_menor = _fila_elegida(resultados.get("paso"), H=H_PASO // 2) or {}  # Mitad del paso (más traslape)
+    paso_sin_traslape = _fila_elegida(resultados.get("paso"), H=N_VENTANA) or {}  # Sin traslape
+    cons_chica = _fila_elegida(resultados.get("constelacion"), vecindad_f=11, vecindad_t=3, umbral_db=UMBRAL_DB) or {}
+    cons_bajo = _fila_elegida(resultados.get("constelacion"), vecindad_f=VECINDAD[0], vecindad_t=VECINDAD[1],
+                              umbral_db=UMBRAL_DB - 5) or {}  # Umbral 5 dB más bajo
+    cons_alto = _fila_elegida(resultados.get("constelacion"), vecindad_f=VECINDAD[0], vecindad_t=VECINDAD[1],
+                              umbral_db=UMBRAL_DB + 5) or {}  # Umbral 5 dB más alto
+    hsh_f_alto = _fila_elegida(resultados.get("hashes"), F=2 * FAN_OUT, dt_max=DT_MAX, q_t=Q_T) or {}
+    hsh_q1 = _fila_elegida(resultados.get("hashes"), F=FAN_OUT, dt_max=DT_MAX, q_t=1) or {}
+    hsh_q4 = _fila_elegida(resultados.get("hashes"), F=FAN_OUT, dt_max=DT_MAX, q_t=2 * Q_T) or {}
+    h_aa, fc_aa = disenar_antialiasing(fs_origen, fs)  # Filtro anti-aliasing que se usa de verdad
+    freqs_aa, H_aa = respuesta_frecuencia(h_aa, fs_origen, n=1 << 16)  # Su respuesta en frecuencia
+    rechazo_db = 20 * np.log10(np.max(np.abs(H_aa[freqs_aa >= fs / 2])))  # Peor ganancia en la banda de rechazo [dB]
+    hann = ven.get("hann", {})
+    rect = ven.get("rect", {})
+    peor = min(sup.get("por_snr", {}) or [0.0])  # La SNR más baja medida
+    q = (sup.get("por_snr", {}).get(peor) or {}).get("cuartiles", [None] * 4)  # Supervivencia por cuartil a esa SNR
+
+    filas = [
+        {"parametro": "fs (tasa de trabajo)", "valor": f"{fs} Hz (44 100 / 4)",
+         "argumento": f"En {esp.get('n_canciones', 's/d')} canciones, {_pct(esp.get('bajo_nyquist'))} de la energía está bajo "
+                      f"fs/2 = {fs / 2:.0f} Hz (el 99 % bajo {_num(esp.get('f99'), '.0f')} Hz); la razón 4:1 permite "
+                      "diezmar con nuestro FIR sin remuestreo racional.",
+         "figura": "caso_b1_espectro_promedio.png"},
+        {"parametro": "Anti-aliasing (fc, n_coef, ventana)",
+         "valor": f"fc = {fc_aa:.0f} Hz, {h_aa.size} coef., Hamming",
+         "argumento": f"Pasa 0–{FRACCION_PASO * fs / 2:.0f} Hz ({_pct(esp.get('bajo_paso'))} de la energía) y rechaza desde "
+                      f"{fs / 2:.0f} Hz a {rechazo_db:.0f} dB; sin filtro se plegaría una energía de "
+                      f"{_num(esp.get('sobre_nyquist_db'), '.0f')} dB y un tono sobre fs/2 aparece en su alias.",
+         "figura": "caso_b1_filtro_antialiasing.png, caso_b1_demo_antialiasing.png"},
+        {"parametro": "N (largo del tramo)", "valor": f"{N_VENTANA} ({1000 * N_VENTANA / fs:.0f} ms)",
+         "argumento": f"Δf = fs/N = {fs / N_VENTANA:.1f} Hz; con Hann el lóbulo a −6 dB mide {_num(hann.get('ancho_hz'), '.1f')} Hz, "
+                      f"menos que un semitono a 300 Hz (≈ 18 Hz) y que los tonos a 12 Hz de la figura. Con N = 1024 el lóbulo "
+                      f"se duplica y no los separa; con N = 4096 el tramo dura {1000 * 4096 / fs:.0f} ms, más que notas de 0,2–0,25 s.",
+         "figura": "caso_b2_comparacion_espectrogramas.png"},
+        {"parametro": "H (paso)", "valor": f"{H_PASO} ({1000 * tramo_s:.0f} ms, 50 % traslape)",
+         "argumento": f"Con Hann, 50 % es el mínimo traslape con el que la suma de ventanas es pareja. Fragmentos de 2 s: "
+                      f"exactitud a −5 / −10 dB {_pct(paso.get('exactitud_-5'))} / {_pct(paso.get('exactitud_-10'))} y consulta de "
+                      f"{_num(paso.get('consulta_ms'), '.1f')} ms; con H = {H_PASO // 2}: {_pct(paso_menor.get('exactitud_-5'))} / "
+                      f"{_pct(paso_menor.get('exactitud_-10'))} en {_num(paso_menor.get('consulta_ms'), '.1f')} ms; sin traslape "
+                      f"(H = {N_VENTANA}) baja a {_pct(paso_sin_traslape.get('exactitud_-10'))} a −10 dB.",
+         "figura": "caso_b2_comparacion_paso.png"},
+        {"parametro": "Ventana del STFT", "valor": "Hann",
+         "argumento": f"Fuga a 300 Hz de un tono fuerte: Hann {_num(hann.get('fuga_db'), '.0f')} dB vs rect "
+                      f"{_num(rect.get('fuga_db'), '.0f')} dB; detecta un tono débil hasta {_num(hann.get('nivel_min_db'), '.0f')} dB "
+                      f"(rect: {_num(rect.get('nivel_min_db'), '.0f')} dB). Costo: lóbulo {_num(hann.get('ancho_hz'), '.0f')} Hz "
+                      f"vs {_num(rect.get('ancho_hz'), '.0f')} Hz y repetibilidad a −5 dB {_pct(hann.get('rep_-5'))} vs "
+                      f"{_pct(rect.get('rep_-5'))} (rect) en la canción sintética.",
+         "figura": "caso_b2_ventanas.png"},
+        {"parametro": "Vecindad de la constelación", "valor": f"{VECINDAD[0]} casilleros × {VECINDAD[1]} tramos "
+                                                              f"({VECINDAD[0] * fs / N_VENTANA:.0f} Hz × {VECINDAD[1] * tramo_s:.2f} s)",
+         "argumento": f"{_num(cons.get('picos_por_s'), '.1f')} picos/s; repetibilidad a −5 dB {_pct(cons.get('rep_-5'))} y "
+                      f"precisión {_pct(cons.get('precision_peor'))}. Con 11 × 3 salen {_num(cons_chica.get('picos_por_s'), '.1f')} picos/s "
+                      f"pero reaparecen menos con ruido ({_pct(cons_chica.get('rep_-5'))} a −5 dB).",
+         "figura": "caso_b3_barrido_constelacion.png, caso_b3_constelacion.png"},
+        {"parametro": "Umbral y banda de picos", "valor": f"{UMBRAL_DB:.0f} dB sobre la mediana; {BANDA_UTIL[0]:.0f}–{BANDA_UTIL[1]:.0f} Hz",
+         "argumento": f"Umbral relativo (no depende del volumen). A −5 dB: con {UMBRAL_DB - 5:.0f} dB el ruido inventa picos "
+                      f"(precisión {_pct(cons_bajo.get('precision_peor'))}); con {UMBRAL_DB + 5:.0f} dB se pierden picos verdaderos "
+                      f"(repetibilidad {_pct(cons_alto.get('rep_-5'))}). La banda queda dentro de la banda de paso del anti-aliasing "
+                      f"y contiene {_pct(esp.get('en_banda'))} de la energía.",
+         "figura": "caso_b3_barrido_constelacion.png, caso_b1_espectro_promedio.png"},
+        {"parametro": "F y zona objetivo", "valor": f"F = {FAN_OUT}; Δt = {DT_MIN}–{DT_MAX} tramos "
+                                                    f"({DT_MIN * tramo_s:.2f}–{DT_MAX * tramo_s:.1f} s); |Δf| ≤ {DF_MAX} casilleros",
+         "argumento": f"{_num(hsh.get('hashes_por_s'), '.0f')} hashes/s; sobreviven a −5 dB {_pct(hsh.get('sup_-5'))}; "
+                      f"compartidos entre canciones {_pct(hsh.get('claves_compartidas'))}. Con F = {2 * FAN_OUT}: "
+                      f"{_num(hsh_f_alto.get('hashes_por_s'), '.0f')} hashes/s (índice más grande) y supervivencia "
+                      f"{_pct(hsh_f_alto.get('sup_-5'))}, sin mejora. La zona ({DT_MAX * tramo_s:.1f} s) cabe en un fragmento de 2 s.",
+         "figura": "caso_b4_barrido_hashes.png"},
+        {"parametro": "Cuantización del hash", "valor": f"q_f = {Q_F}, q_t = {Q_T} ({1000 * Q_T * tramo_s:.0f} ms); "
+                                                        f"{BITS_F}+{BITS_F}+{BITS_DT} bits",
+         "argumento": f"Robustez vs selectividad a −5 dB: q_t = 1 sobrevive {_pct(hsh_q1.get('sup_-5'))} (compartidos "
+                      f"{_num(100 * hsh_q1['claves_compartidas'] if hsh_q1 else None, '.1f')} %), q_t = {Q_T} {_pct(hsh.get('sup_-5'))} "
+                      f"({_num(100 * hsh['claves_compartidas'] if hsh else None, '.1f')} %), q_t = {2 * Q_T} {_pct(hsh_q4.get('sup_-5'))} "
+                      f"({_num(100 * hsh_q4['claves_compartidas'] if hsh_q4 else None, '.1f')} %).",
+         "figura": "caso_b4_barrido_hashes.png"},
+        {"parametro": "Umbral de \"no encontrado\"", "valor": f"pico ≥ {PICO_MIN} y pico ≥ {RAZON_MIN:.0f} × el segundo",
+         "argumento": f"Con 2 s a −5 dB: correctas con pico mínimo {conf.get('pico_min_correctas', 's/d')} y confianza mínima "
+                      f"{_num(conf.get('confianza_min_correctas'), '.1f')}; impostores con pico máximo "
+                      f"{conf.get('pico_max_impostores', 's/d')} y confianza máxima {_num(conf.get('confianza_max_impostores'), '.1f')}.",
+         "figura": "caso_b6_confianza.png"},
+        {"parametro": "Robustez al ruido blanco (argumento)", "valor": f"ganancia por casillero {ganancia_por_casillero_db():.1f} dB",
+         "argumento": f"El ruido se reparte en los {N_VENTANA // 2 + 1} casilleros y un tono se concentra en pocos: un pico tiene SNR "
+                      f"local ≈ SNR del tono + {ganancia_por_casillero_db():.0f} dB. A {peor:+.0f} dB reaparece el {_pct(q[3])} del cuartil "
+                      f"más fuerte y el {_pct(q[0])} del más débil.",
+         "figura": "caso_b3_supervivencia_intensidad.png"},
+    ]
+
+    lineas = ["| Parámetro | Valor | Argumento / experimento | Figura |", "|---|---|---|---|"]  # Encabezado Markdown
+    lineas += ["| " + " | ".join(f[c].replace("|", "\\|") for c in ("parametro", "valor", "argumento", "figura")) + " |"
+               for f in filas]  # Una línea por fila; los "|" del texto se escapan para no romper la tabla
+    carpeta_salida.mkdir(parents=True, exist_ok=True)  # Crea la carpeta si no existe
+    ruta = carpeta_salida / "tabla_parametros.md"
+    ruta.write_text("\n".join(lineas) + "\n", encoding="utf-8")  # Guarda la tabla
+    print(f"\nTabla de parámetros guardada en {ruta}")
+    return filas  # Devuelve las filas
+
+
 def main() -> None:  # Corre las figuras del caso B
-    """Genera las figuras y tablas de B1 a B4, indexa la base (B5), y prueba la búsqueda (B6) y la evaluación (B7)."""
+    """
+    Genera las figuras y tablas de B1 a B4, indexa la base (B5), prueba la búsqueda (B6) y la evaluación (B7),
+    y escribe la tabla parámetro → valor → experimento (B-9) con los números medidos.
+    """
     carpeta_salida = Path("out")  # Carpeta donde se guardan las figuras
+    resultados = {}  # Números de cada experimento, para la tabla de parámetros
     graficar_filtro_antialiasing(carpeta_salida=carpeta_salida)  # Justificación de fc y n_coef
     demo_antialiasing(carpeta_salida=carpeta_salida)  # Qué pasa si se omite el filtro
     comparar_parametros_espectrograma(carpeta_salida=carpeta_salida)  # Justificación de N y H
-    comparar_paso_espectrograma(carpeta_salida=carpeta_salida)  # Justificación del paso H (50 % de traslape)
+    resultados["paso"] = comparar_paso_espectrograma(carpeta_salida=carpeta_salida)  # Justificación del paso H
+    resultados["ventanas"] = comparar_ventanas_espectrograma(carpeta_salida=carpeta_salida)  # Justificación de Hann
     graficar_espectrograma(carpeta_salida=carpeta_salida)  # Espectrograma con los parámetros elegidos
-    barrido_constelacion(carpeta_salida=carpeta_salida)  # Justificación de vecindad y umbral
+    resultados["constelacion"] = barrido_constelacion(carpeta_salida=carpeta_salida)  # Vecindad y umbral
     graficar_constelacion(carpeta_salida=carpeta_salida)  # Constelación sobre el espectrograma
-    barrido_hashes(carpeta_salida=carpeta_salida)  # Justificación de F, zona objetivo y cuantización
+    resultados["supervivencia"] = supervivencia_por_intensidad(carpeta_salida=carpeta_salida)  # Picos fuertes vs ruido
+    resultados["hashes"] = barrido_hashes(carpeta_salida=carpeta_salida)  # F, zona objetivo y cuantización
     base = base_de_canciones()  # Indexa la base (o la carga del caché)
     imprimir_resumen_base(base)  # Muestra tiempo de indexado y tamaño del índice
+    resultados["espectro"] = espectro_promedio_canciones(senales_originales(base), carpeta_salida=carpeta_salida)  # fs y fc
     graficar_histograma_desfases(base, carpeta_salida=carpeta_salida)  # Histograma: canción correcta vs incorrecta
-    calibrar_confianza(base, carpeta_salida=carpeta_salida)  # Justificación del umbral de "no encontrado"
+    resultados["confianza"] = calibrar_confianza(base, carpeta_salida=carpeta_salida)  # Umbral de "no encontrado"
     evaluacion_caso(base, carpeta_salida=carpeta_salida)  # Tabla 3×3 y mapa de calor
+    tabla_parametros(resultados, carpeta_salida=carpeta_salida)  # Tabla parámetro → valor → experimento
 
 
 if __name__ == "__main__":  # Solo si ejecutas ESTE archivo directamente (no si otro archivo lo importa), corre las figuras
