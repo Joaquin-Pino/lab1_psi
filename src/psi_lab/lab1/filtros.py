@@ -1,6 +1,6 @@
 import numpy as np
 
-from psi_lab.lab1.convolucion import convolucion_fft
+from psi_lab.lab1.convolucion import convolucion_por_bloques
 from psi_lab.lab1.dft import fft
 
 
@@ -144,5 +144,5 @@ def filtrar(x, h):  # Aplica el filtro h a la señal x sin correrla en el tiempo
         return np.array([], dtype=float)
 
     retardo = (h.shape[0] - 1) // 2  # Retardo del filtro simétrico: la mitad de su largo
-    y = convolucion_fft(x, h)  # Filtrar = convolucionar (versión FFT: rápida con señales largas)
+    y = convolucion_por_bloques(x, h)  # Filtrar = convolucionar (FFT por bloques: rápida y con memoria acotada en señales largas)
     return y[retardo : retardo + x.shape[0]]  # Quita el retardo y deja la salida del mismo largo que x

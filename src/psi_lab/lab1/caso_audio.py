@@ -1248,8 +1248,16 @@ def calibrar_confianza(  # Justifica el umbral de "no encontrado" comparando con
     rng = np.random.default_rng(semilla)  # Generador para el ruido puro
     puntos: dict[str, list[tuple[int, float]]] = {"correcta": [], "al revés": [], "ruido puro": []}  # (pico, confianza)
     plan = planificar_fragmentos(base["duraciones"], (duracion,), n, semilla, fs)  # Sorteo de fragmentos
-    for i, (_, id_c, inicio) in enumerate(plan):  # Repite para cada fragmento
-        fragmento = cargar_cancion(base, id_c)[inicio : inicio + round(duracion * fs)]  # Lo corta
+    n_muestras = round(duracion * fs)  # Largo de cada fragmento [muestras]
+    fragmentos: dict[int, NDArray[np.float64]] = {}  # Fragmento de cada posición del plan
+    for id_c in sorted({id_frag for _, id_frag, _ in plan}):  # Cada canción se lee y filtra UNA sola vez
+        cancion = cargar_cancion(base, id_c)  # Audio preprocesado (decodificar y filtrar es lo más caro)
+        for i, (_, id_frag, inicio) in enumerate(plan):  # Corta todos los fragmentos que salen de esta canción
+            if id_frag == id_c:
+                fragmentos[i] = cancion[inicio : inicio + n_muestras].copy()  # Copia: así se libera la canción entera
+    for i in range(len(plan)):  # Repite para cada fragmento, en el orden del plan (el ruido puro sale igual que antes)
+        _, id_c, _ = plan[i]
+        fragmento = fragmentos[i]
         consultas = {  # Las tres versiones del fragmento
             "correcta": agregar_ruido(fragmento, snr_db, semilla=i),  # El fragmento con ruido
             "al revés": agregar_ruido(fragmento[::-1], snr_db, semilla=i),  # El mismo, al revés en el tiempo
