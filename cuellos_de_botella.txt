@@ -1,0 +1,17 @@
+Los cuatro cuellos de botella principales
+Filtrado anti-aliasing de canciones completas con FFT y mucha memoria. Para la conversión 44,1 → 11,025 kHz, remuestrear llama a filtrar, que usa convolucion_fft. Esta última rellena la canción completa hasta la siguiente potencia de dos y ejecuta la FFT propia; en audios largos puede crear varios arreglos temporales enormes. Es un candidato fuerte para explicar el OOMKilled.
+Recomiendo: en la opción B, probar scipy.signal.resample_poly pasando los coeficientes del FIR que ustedes diseñan. El PDF permite scipy.signal como auxiliar de remuestreo; así se conserva el filtro propio. Validar que se mantengan la alineación, la longitud, el rechazo de aliasing y la comparación con/sin filtro. Otra opción es procesar por bloques con la FFT propia.
+
+La estimación espectral carga todos los audios originales a la vez. senales_originales devuelve una lista que decodifica de antemano todas las canciones; luego espectro_promedio_canciones crea espectrogramas. Con la biblioteca actual, son unos 41 minutos de audio, además de las matrices intermedias de la STFT.
+Recomiendo: leer y procesar una canción por vez, acumulando su potencia promedio, y liberar sus muestras y espectrograma antes de avanzar. Se puede conservar el mismo peso por canción y las mismas métricas.
+
+La calibración vuelve a decodificar y remuestrear canciones repetidamente. En calibrar_confianza, el bucle de 60 fragmentos llama a cargar_cancion en cada vuelta. Para un mismo tema, eso puede repetir la lectura del MP3 y el filtrado de la canción completa decenas de veces; después se prueban tres versiones de cada fragmento.
+Recomiendo: cargar y preprocesar cada canción seleccionada una sola vez por calibración, y luego cortar de esa señal los fragmentos. Como referencia, evaluar ya carga cada canción una vez por identificador.
+
+main() ejecuta muchas búsquedas completas para producir barridos y evaluación. comparar_paso_espectrograma usa 4 valores de H, 2 SNR y 100 fragmentos: hasta 800 consultas, además de reconstruir la base sintética para cada H. La evaluación final tiene otros 900 (3 duraciones × 3 SNR × 100); N_POR_CELDA = 100 está en caso_audio.py. Estos estudios generan información útil, pero hacen que el comando de producción sea pesado.
+Recomiendo: reutilizar bases e intermediarios que no cambian entre configuraciones y permitir una cantidad menor de fragmentos durante pruebas de desarrollo. El PDF exige probar las duraciones y SNR indicadas, y reportar exactitud y error de inicio, pero no fija 100 fragmentos; para el informe final conviene elegir y justificar el tamaño de muestra y mantener la ejecución reproducible.
+
+Restricciones del PDF
+En la parte común, mantengan la DFT, la convolución y el diseño de filtros implementados por ustedes con NumPy. No reemplacen esos algoritmos por np.fft o scipy.signal; la DFT directa también forma parte de lo que se pide medir.
+En la opción B, el PDF pide la STFT propia con np.fft.rfft y permite scipy.signal para remuestreo y scipy.ndimage.maximum_filter para máximos locales.
+No sustituyan la constelación, los hashes o la búsqueda por un reconocedor de audio de biblioteca.
