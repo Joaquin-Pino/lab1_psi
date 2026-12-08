@@ -1201,8 +1201,8 @@ def barrido_hashes(  # Prueba varios F, zonas y cuantizaciones: cuántos hashes,
 
 def graficar_histograma_desfases(  # Histograma de desfases de la canción correcta vs una incorrecta
     base: dict,  # Base indexada
-    duracion: float = 5.0,  # Largo del fragmento [s]
-    snr_db: float = 0.0,  # Ruido del fragmento [dB]
+    duracion: float = 10.0,  # Largo del fragmento [s] (con música real, 5 s a 0 dB suele dar picos de 1-2)
+    snr_db: float = 10.0,  # Ruido del fragmento [dB]
     semilla: int = SEMILLA_POR_DEFECTO,  # Semilla del sorteo del fragmento y del ruido
     carpeta_salida: Path = Path("out"),  # Carpeta donde se guarda la figura
 ) -> Path:  # Devuelve la ruta de la imagen
@@ -1223,7 +1223,9 @@ def graficar_histograma_desfases(  # Histograma de desfases de la canción corre
             ax.axvline(inicio / fs, color="k", linestyle="--", linewidth=1, label=f"inicio real = {inicio / fs:.2f} s")
             ax.legend()  # Muestra la leyenda
         tipo = "correcta" if id_c == id_real else "incorrecta"  # Texto del título
-        ax.set_title(f"Canción {tipo} ({base['canciones'][id_c]}): pico = {cuentas.max()} coincidencias")
+        nombre = Path(base["canciones"][id_c]).stem  # Nombre sin extensión
+        nombre = nombre if len(nombre) <= 28 else nombre[:27] + "…"  # Acortado para que los títulos no se encimen
+        ax.set_title(f"Canción {tipo} ({nombre})\npico = {cuentas.max()} coincidencias", fontsize=10)
         ax.set_xlabel("Desfase t_canción − t_fragmento [s]")  # Nombre del eje X
         ax.grid(True, alpha=0.3)  # Cuadrícula suave
     ejes[0].set_ylabel("Coincidencias de hashes")  # Nombre del eje Y
@@ -1289,13 +1291,16 @@ def calibrar_confianza(  # Justifica el umbral de "no encontrado" comparando con
     plt.figure(figsize=(8, 5))  # Crea la figura
     estilos = {"correcta": ("tab:green", "o"), "al revés": ("tab:red", "x"), "ruido puro": ("tab:gray", "+")}  # Color y símbolo
     for tipo, v in puntos.items():  # Un grupo de puntos por tipo de consulta
-        sacudida = rng.uniform(-0.3, 0.3, size=(len(v), 2))  # Pequeño corrimiento para que no se tapen los puntos iguales
+        # Corrimiento solo hacia la derecha en el pico (que es entero) para que no se tapen los puntos iguales;
+        # la confianza no se mueve y ningún punto cruza una línea de umbral en el gráfico.
+        sacudida = rng.uniform(0.0, 0.35, size=len(v))
         color, marca = estilos[tipo]  # Color y símbolo de este tipo
-        plt.scatter(np.array([p for p, _ in v]) + sacudida[:, 0], np.array([c for _, c in v]) + sacudida[:, 1],
+        plt.scatter(np.array([p for p, _ in v]) + sacudida, np.array([c for _, c in v]),
                     color=color, marker=marca, alpha=0.7, label=f"{tipo} (n = {len(v)})")
     plt.axvline(PICO_MIN, color="k", linestyle="--", linewidth=1)  # Umbral de pico
     plt.axhline(RAZON_MIN, color="k", linestyle="--", linewidth=1)  # Umbral de confianza
-    plt.text(PICO_MIN * 1.05, RAZON_MIN * 1.1, "zona aceptada", fontsize=9)  # Etiqueta de la zona aceptada
+    plt.ylim(top=max(plt.ylim()[1], RAZON_MIN + 0.6))  # Deja espacio sobre el umbral para la etiqueta
+    plt.text(PICO_MIN + 0.1, RAZON_MIN + 0.3, "zona aceptada", fontsize=9)  # Etiqueta de la zona aceptada
     plt.title(f"Calibración de 'no encontrado' ({duracion:.0f} s, SNR = {snr_db:.0f} dB)")  # Título
     plt.xlabel("Pico: coincidencias alineadas de la mejor canción")  # Nombre del eje X
     plt.ylabel("Confianza: pico / segundo pico")  # Nombre del eje Y
@@ -1357,7 +1362,7 @@ FS_ORIGEN_TIPICO = 44100  # Tasa de muestreo de la música (FMA y CD) [Hz]: de a
 
 def senales_originales(  # Canciones tal como vienen en el archivo (sin preprocesar), para mirar todo su espectro
     base: dict,  # Base indexada (de ahí salen las rutas)
-    n_max: int = 20,  # Máximo de canciones a leer
+    n_max: int = 30,  # Máximo de canciones a leer
 ) -> list[tuple[str, NDArray[np.float64], int]]:  # Devuelve una lista de (nombre, señal, tasa de muestreo)
     """
     Si la base viene de archivos, lee hasta ``n_max`` de ellos (elegidos con semilla fija) a su tasa original.
