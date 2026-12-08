@@ -95,3 +95,7 @@ desktop.ini
 *.md
 !README.md
 *.pdf
+# Notas locales y export de Overleaf (no van al repo)
+musica.txt
+cuellos_de_botella.txt
+informe/lab1_overleaf.zip
