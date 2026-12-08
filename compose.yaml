@@ -5,7 +5,17 @@ services:
 
   lab1:
     build: .
-    # TODO: reemplazar por el script que descarga/genera los datos y regenera todas las figuras y tablas del informe.
+    # Regenera las figuras y tablas del caso B en ./out. No descarga música (fma_small pesa ~7,2 GB):
+    # usa las canciones de ./data/musica o, si no hay, una base de 30 canciones sintéticas (ver README).
     command: python -m psi_lab.lab1.caso_audio
+    # Corre con tu usuario (no root) para que lo que se escribe en ./data y ./out sea tuyo
+    user: "${UID:-1000}:${GID:-1000}"
+    environment:
+      MPLCONFIGDIR: /tmp/matplotlib  # Sin HOME, matplotlib necesita una carpeta escribible para su caché
     volumes:
-      - ./informe:/app/informe
+      # El sufijo :z re-etiqueta la carpeta para el contenedor; sin él, SELinux (Fedora, RHEL) da "Permission denied"
+      - ./informe:/app/informe:z
+      # Canciones (data/musica) y caché del índice (data/cache): quedan en el disco, nunca en git ni en la imagen
+      - ./data:/app/data:z
+      # Figuras y tablas que genera el caso (crear ./out antes, con tu usuario)
+      - ./out:/app/out:z
