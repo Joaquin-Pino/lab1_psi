@@ -99,3 +99,6 @@ desktop.ini
 musica.txt
 cuellos_de_botella.txt
 informe/lab1_overleaf.zip
+# Fuente del informe: se edita en Overleaf; en el repo queda solo el PDF
+informe/*.tex
+informe/overleaf/

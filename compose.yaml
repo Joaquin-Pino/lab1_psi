@@ -5,7 +5,8 @@ services:
 
   lab1:
     build: .
-    # TODO: reemplazar por el script que descarga/genera los datos y regenera todas las figuras y tablas del informe.
+    # Regenera las figuras y tablas del caso B en ./out. No descarga música (fma_small pesa ~7,2 GB):
+    # usa las canciones de ./data/musica o, si no hay, una base de 30 canciones sintéticas (ver README).
     command: python -m psi_lab.lab1.caso_audio
     # Corre con tu usuario (no root) para que lo que se escribe en ./data y ./out sea tuyo
     user: "${UID:-1000}:${GID:-1000}"

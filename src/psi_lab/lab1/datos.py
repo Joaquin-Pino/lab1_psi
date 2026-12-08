@@ -75,7 +75,7 @@ def cancion_sintetica(  # Genera una "canción" de prueba: notas (tonos puros) u
     f_max: float = 3000.0,  # Frecuencia máxima de las notas [Hz] (bajo Nyquist: no hay aliasing)
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:  # Devuelve (t, x): tiempos y muestras, igual que muestrear
     """
-    "Canción" sintética: secuencia de tonos puros de ``dur_nota`` s con import pydubfrecuencias
+    "Canción" sintética: secuencia de tonos puros de ``dur_nota`` s con frecuencias
     aleatorias (semilla fija) en [f_min, f_max] Hz. Retorna (t, x) con x en [-1, 1].
     """
     rng = np.random.default_rng(semilla)  # Generador de números aleatorios con la semilla
