@@ -23,6 +23,15 @@ def test_filtrar_coincide_con_convolucion_sin_retardo():
     assert filtrar([], h).size == 0
 
 
+def test_filtrar_senal_larga_usa_varios_bloques_y_sigue_siendo_exacto():
+    # 200 000 muestras > 65 536 (el bloque de la FFT): obliga a partir la señal en varios bloques
+    rng = np.random.default_rng(13318)
+    x, h = rng.standard_normal(200_000), fir_pasabajos(4961.0, 44100, 133, "hamming")
+    y = filtrar(x, h)
+    assert y.shape == x.shape
+    np.testing.assert_allclose(y, np.convolve(x, h)[66 : 66 + x.size], atol=1e-10)
+
+
 def _dtft(h, fs, freqs):
     """DTFT por definición: H(f) = sum_m h[m] exp(-2j pi f m / fs)."""
     m = np.arange(len(h))
